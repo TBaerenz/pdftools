@@ -1,0 +1,198 @@
+import { describe, expect, it } from 'vitest';
+import { PDFDocument } from 'pdf-lib';
+import {
+  addPageNumbersBytes,
+  cropPdfBytes,
+  exportEditedPdfBytes,
+  exportEditedPdfWithCompanionBytes,
+  imagesToPdfBytes,
+  mergePdfBytes,
+  parsePageRanges,
+  rotatePdfBytes,
+  signPdfBytes,
+  splitPdfBytes,
+  splitPdfMultiRangeBytes,
+} from './pdfCore';
+import { hasCompanionContent, stripHtmlToText } from './companionHtmlParser';
+import type { CompanionBlock } from '../types/tools';
+
+// Minimales gültiges 1x1 PNG (transparent) für Signatur- und Bild-Tests
+const TINY_PNG_BYTES = Uint8Array.from([
+  137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+  0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 255, 255, 63, 0, 5,
+  254, 2, 254, 167, 53, 129, 132, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+]);
+
+async function makeTestPdf(pageCount: number): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  for (let i = 0; i < pageCount; i++) {
+    const page = doc.addPage([595, 842]);
+    page.drawText(`Testseite ${i + 1}`, { x: 50, y: 750, size: 14 });
+  }
+  return await doc.save();
+}
+
+describe('pdfCore Algorithmen', () => {
+  it('parst Seitenbereiche korrekt und lehnt ungültige Eingaben ab', () => {
+    expect(parsePageRanges('1-2, 4', 5)).toEqual([0, 1, 3]);
+    expect(parsePageRanges('', 3)).toEqual([0, 1, 2]);
+    expect(() => parsePageRanges('9', 3)).toThrow();
+  });
+
+  it('teilt ein 3-seitiges PDF in Einzelseiten oder einen Bereich', async () => {
+    const pdf = await makeTestPdf(3);
+    const singles = await splitPdfBytes(pdf, 'single-pages');
+    expect(singles).toHaveLength(3);
+
+    const range = await splitPdfBytes(pdf, 'range', '1, 3');
+    expect(range).toHaveLength(1);
+    const loaded = await PDFDocument.load(range[0].bytes);
+    expect(loaded.getPageCount()).toBe(2);
+  });
+
+  it('teilt mehrere Seitenbereiche wahlweise in eine PDF oder separate PDFs auf', async () => {
+    const pdf = await makeTestPdf(5);
+
+    const combined = await splitPdfMultiRangeBytes(pdf, ['1-2', '4-5'], true);
+    expect(combined).toHaveLength(1);
+    const combinedDoc = await PDFDocument.load(combined[0].bytes);
+    expect(combinedDoc.getPageCount()).toBe(4);
+
+    const separate = await splitPdfMultiRangeBytes(pdf, ['1-2', '5'], false);
+    expect(separate).toHaveLength(2);
+    expect((await PDFDocument.load(separate[0].bytes)).getPageCount()).toBe(2);
+    expect((await PDFDocument.load(separate[1].bytes)).getPageCount()).toBe(1);
+  });
+
+  it('fügt mehrere PDF-Dateien zusammen', async () => {
+    const p1 = await makeTestPdf(2);
+    const p2 = await makeTestPdf(3);
+    const merged = await mergePdfBytes([p1, p2]);
+    const loaded = await PDFDocument.load(merged);
+    expect(loaded.getPageCount()).toBe(5);
+  });
+
+  it('dreht Seiten korrekt um 90°', async () => {
+    const pdf = await makeTestPdf(2);
+    const rotated = await rotatePdfBytes(pdf, 90, '1');
+    const loaded = await PDFDocument.load(rotated);
+    expect(loaded.getPage(0).getRotation().angle).toBe(90);
+    expect(loaded.getPage(1).getRotation().angle).toBe(0);
+  });
+
+  it('schneidet Ränder über MediaBox/CropBox sauber zu', async () => {
+    const pdf = await makeTestPdf(1);
+    const cropped = await cropPdfBytes(pdf, { top: 20, right: 30, bottom: 20, left: 30 });
+    const loaded = await PDFDocument.load(cropped);
+    const size = loaded.getPage(0).getSize();
+    expect(size.width).toBe(595 - 60);
+    expect(size.height).toBe(842 - 40);
+  });
+
+  it('fügt Seitenzahlen ohne Fehler ein', async () => {
+    const pdf = await makeTestPdf(2);
+    const numbered = await addPageNumbersBytes(pdf, {
+      position: 'bottom-center',
+      format: 'of',
+      startAt: 1,
+      fontSize: 11,
+    });
+    const loaded = await PDFDocument.load(numbered);
+    expect(loaded.getPageCount()).toBe(2);
+  });
+
+  it('wandelt Bilder (PNG) in eine PDF-Datei um und stempelt Unterschriften', async () => {
+    const imgPdf = await imagesToPdfBytes(
+      [{ bytes: TINY_PNG_BYTES, mimeType: 'image/png' }],
+      'fit-a4'
+    );
+    const signed = await signPdfBytes(imgPdf, TINY_PNG_BYTES, {
+      pageIndex: 0,
+      xPercent: 0.5,
+      yPercent: 0.8,
+      widthPercent: 0.25,
+    });
+    const loaded = await PDFDocument.load(signed);
+    expect(loaded.getPageCount()).toBe(1);
+  });
+
+  it('verbreitert beim PDF-Editor-Export automatisch Seiten bei Randnotizen außerhalb der Ursprungskante', async () => {
+    const pdf = await makeTestPdf(1);
+    const exported = await exportEditedPdfBytes(pdf, [
+      {
+        id: 'a1',
+        pageIndex: 0,
+        xPt: -120,
+        yPt: -30,
+        widthPt: 140,
+        text: 'Linke und obere Randnotiz mit Umlauten äöüß',
+        fontSize: 12,
+        color: '#1d4ed8',
+      },
+      {
+        id: 'a2',
+        pageIndex: 0,
+        xPt: 560,
+        yPt: 820,
+        widthPt: 160,
+        text: 'Rechte untere Randnotiz',
+        fontSize: 12,
+        color: '#0f172a',
+      },
+    ]);
+
+    const loaded = await PDFDocument.load(exported);
+    const size = loaded.getPage(0).getSize();
+    // Ursprung war 595 x 842 -> muss in beide Dimensionen vergrößert worden sein!
+    expect(size.width).toBeGreaterThan(595 + 120);
+    expect(size.height).toBeGreaterThan(842 + 30);
+  });
+
+  it('erkennt Begleitdokument-Inhalte korrekt und hängt lange Begleitseiten nach unten wachsend an das PDF an', async () => {
+    expect(stripHtmlToText('<p></p>')).toBe('');
+    expect(hasCompanionContent(['<p></p>'], [])).toBe(false);
+    expect(hasCompanionContent(['<p>Notiz</p>'], [])).toBe(true);
+
+    const pdf = await makeTestPdf(2);
+    const manyBlocks: CompanionBlock[] = Array.from({ length: 70 }, (_, i) => ({
+      type: i === 0 ? 'h1' : 'p',
+      runs: [
+        {
+          text:
+            i === 2
+              ? 'Verankertes Wort im langen Begleitdokument für Zeile mit Pfeil'
+              : `Absatz ${i + 1}: Ausführliche Begleitnotiz zur ersten PDF-Seite.`,
+          anchorId: i === 2 ? 'anc_test1' : undefined,
+          bold: i === 0,
+        },
+      ],
+    }));
+
+    const exported = await exportEditedPdfWithCompanionBytes(
+      pdf,
+      [],
+      [manyBlocks, [{ type: 'p', runs: [{ text: 'Kurze Notiz Seite 2' }] }]],
+      [
+        {
+          id: 'arr_1',
+          anchorId: 'anc_test1',
+          anchorText: 'Verankertes',
+          target: { pageIndex: 0, xPercent: 0.4, yPercent: 0.35 },
+          color: '#1d4ed8',
+        },
+      ]
+    );
+
+    const loaded = await PDFDocument.load(exported);
+    expect(loaded.getPageCount()).toBe(2);
+    const page1 = loaded.getPage(0).getSize();
+    const page2 = loaded.getPage(1).getSize();
+
+    // Breite enthält Begleitdokument + Lücke + PDF
+    expect(page1.width).toBeGreaterThan(595 + 320);
+    // Seite 1 hat 70 Absätze -> muss nach unten deutlich über 842 pt hinauswachsen!
+    expect(page1.height).toBeGreaterThan(1100);
+    // Seite 2 hat nur 1 kurzen Absatz -> Standardhöhe
+    expect(page2.height).toBeGreaterThanOrEqual(842);
+  });
+});
