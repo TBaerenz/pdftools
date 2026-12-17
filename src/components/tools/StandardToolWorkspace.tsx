@@ -22,6 +22,7 @@ import { ToolHeader } from '../common/ToolHeader';
 import { FileDropZone } from '../common/FileDropZone';
 import { LongHoverTooltip } from '../common/LongHoverTooltip';
 import { downloadBytes, formatBytes, stripExtension } from '../../utils/download';
+import { parsePageRanges } from '../../utils/pdfCore';
 import { runPdfWorker } from '../../workers/workerClient';
 import { loadPdfDocument, pdfToDocxBytes, pdfToJpgZipBytes } from '../../utils/pdfJsHelper';
 import {
@@ -58,7 +59,9 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
 
   // Tool-spezifische Optionen
   const [splitMode, setSplitMode] = useState<'single-pages' | 'range'>('range');
-  const [splitRanges, setSplitRanges] = useState<string[]>(['1-2']);
+  const [splitRanges, setSplitRanges] = useState<{ id: string; value: string }[]>(() => [
+    { id: crypto.randomUUID(), value: '1-2' },
+  ]);
   const [splitChoiceOpen, setSplitChoiceOpen] = useState(false);
   const [rotateRange, setRotateRange] = useState('');
   const [rotateDeg, setRotateDeg] = useState<90 | 180 | 270>(90);
@@ -76,9 +79,14 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
   const [ownerPassword, setOwnerPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Drag & Drop State für Mehrdatei-Listen (z. B. Merge PDF)
+  // Drag & Drop State für Mehrdatei-Listen (Merge PDF) mit blauer Einfügelinie
   const [dragIndex, setDragIndex] = useState<number | null>(null);
-  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [fileDropIndex, setFileDropIndex] = useState<number | null>(null);
+
+  // Drag & Drop State für verschiebbare Seitenbereiche bei Split PDF
+  const [rangeDragIndex, setRangeDragIndex] = useState<number | null>(null);
+  const [rangeDropIndex, setRangeDropIndex] = useState<number | null>(null);
+  const [activeRangeGripIdx, setActiveRangeGripIdx] = useState<number | null>(null);
 
   // Reset beim Werkzeugwechsel
   useEffect(() => {
@@ -88,11 +96,14 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
     setResult(null);
     setPassword('');
     setOwnerPassword('');
-    setSplitRanges(['1-2']);
+    setSplitRanges([{ id: crypto.randomUUID(), value: '1-2' }]);
     setSplitChoiceOpen(false);
     setRotateRange('');
     setDragIndex(null);
-    setDragOverIndex(null);
+    setFileDropIndex(null);
+    setRangeDragIndex(null);
+    setRangeDropIndex(null);
+    setActiveRangeGripIdx(null);
     setActiveEngine(tool.engine);
   }, [tool.id, tool.engine, setActiveEngine]);
 
@@ -158,6 +169,36 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
     setResult(null);
   };
 
+  const getSplitRangeError = (rawVal: string): string | null => {
+    const trimmed = rawVal.trim();
+    if (!trimmed) return null;
+    const maxPages = files[0]?.pageCount ?? 1_000_000;
+    try {
+      parsePageRanges(trimmed, maxPages);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Ungültiger Seitenbereich.';
+    }
+  };
+
+  const reorderSplitRange = (fromIndex: number, toIndex: number) => {
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= splitRanges.length ||
+      toIndex >= splitRanges.length
+    ) {
+      return;
+    }
+    setSplitRanges((prev) => {
+      const next = [...prev];
+      const [item] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, item);
+      return next;
+    });
+  };
+
   const executeSplitMulti = async (combineIntoOne: boolean) => {
     if (files.length === 0) return;
     setSplitChoiceOpen(false);
@@ -166,7 +207,7 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
 
     const primary = files[0];
     const baseName = stripExtension(primary.file.name);
-    const validRanges = splitRanges.map((r) => r.trim()).filter(Boolean);
+    const validRanges = splitRanges.map((r) => r.value.trim()).filter(Boolean);
 
     startProcessing(`Verarbeite lokal mit ${tool.engineLabel}...`, false);
     try {
@@ -227,7 +268,12 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
     setResult(null);
 
     if (tool.id === 'split' && splitMode === 'range') {
-      const validRanges = splitRanges.map((r) => r.trim()).filter(Boolean);
+      const hasAnyError = splitRanges.some((r) => getSplitRangeError(r.value) !== null);
+      if (hasAnyError) {
+        setErrorMsg('Bitte korrigiere die rot markierten Seitenbereiche.');
+        return;
+      }
+      const validRanges = splitRanges.map((r) => r.value.trim()).filter(Boolean);
       if (validRanges.length === 0) {
         setErrorMsg('Bitte gib mindestens einen Seitenbereich ein (z. B. 1-2).');
         return;
@@ -254,7 +300,7 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
 
       switch (tool.id) {
         case 'split': {
-          const singleRange = splitRanges.map((r) => r.trim()).filter(Boolean)[0] || '';
+          const singleRange = splitRanges.map((r) => r.value.trim()).filter(Boolean)[0] || '';
           const parts = (await runPdfWorker({
             action: 'split',
             pdfBytes: primary.bytes,
@@ -520,99 +566,138 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
               )}
             </div>
 
-            <ul className="divide-y divide-slate-100">
+            <ul
+              className="space-y-0.5"
+              onDragOver={(e) => {
+                if (dragIndex !== null) e.preventDefault();
+              }}
+              onDrop={(e) => {
+                if (dragIndex === null || fileDropIndex === null) return;
+                e.preventDefault();
+                const targetIdx = dragIndex < fileDropIndex ? fileDropIndex - 1 : fileDropIndex;
+                reorderFile(dragIndex, targetIdx);
+                setDragIndex(null);
+                setFileDropIndex(null);
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setFileDropIndex(null);
+                }
+              }}
+            >
               {files.map((item, idx) => {
                 const canReorder = Boolean(tool.multipleFiles && files.length > 1);
-                const isDragTarget = dragOverIndex === idx && dragIndex !== null && dragIndex !== idx;
-                return (
-                  <li
-                    key={item.id}
-                    draggable={canReorder}
-                    onDragStart={(e) => {
-                      if (!canReorder) return;
-                      setDragIndex(idx);
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', String(idx));
-                    }}
-                    onDragOver={(e) => {
-                      if (!canReorder || dragIndex === null) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                      if (dragOverIndex !== idx) setDragOverIndex(idx);
-                    }}
-                    onDrop={(e) => {
-                      if (!canReorder || dragIndex === null) return;
-                      e.preventDefault();
-                      reorderFile(dragIndex, idx);
-                      setDragIndex(null);
-                      setDragOverIndex(null);
-                    }}
-                    onDragEnd={() => {
-                      setDragIndex(null);
-                      setDragOverIndex(null);
-                    }}
-                    className={`flex items-center justify-between gap-3 py-2.5 px-2 rounded-xl text-sm transition-colors ${
-                      canReorder ? 'cursor-grab active:cursor-grabbing' : ''
-                    } ${dragIndex === idx ? 'opacity-50 bg-slate-50' : ''} ${
-                      isDragTarget ? 'ring-2 ring-blue-500 bg-blue-50/50' : ''
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      {canReorder && (
-                        <GripVertical
-                          className="h-4 w-4 text-slate-400 shrink-0"
-                          aria-hidden="true"
-                        />
-                      )}
-                      {tool.id === 'merge' ? (
-                        <PdfThumbnail pdfBytes={item.bytes} altLabel={item.file.name} />
-                      ) : (
-                        <FileText className="h-4 w-4 text-blue-700 shrink-0" />
-                      )}
-                      <div className="min-w-0">
-                        <span className="block truncate font-medium text-slate-900">
-                          {item.file.name}
-                        </span>
-                        <span className="block text-xs font-mono tabular-nums text-slate-500">
-                          {formatBytes(item.bytes.byteLength)}
-                          {item.pageCount ? ` · ${item.pageCount} S.` : ''}
-                        </span>
-                      </div>
-                    </div>
+                const showLineAbove =
+                  canReorder &&
+                  dragIndex !== null &&
+                  fileDropIndex === idx &&
+                  idx !== dragIndex &&
+                  idx !== dragIndex + 1;
+                const showLineBelow =
+                  canReorder &&
+                  idx === files.length - 1 &&
+                  dragIndex !== null &&
+                  fileDropIndex === files.length &&
+                  files.length !== dragIndex &&
+                  files.length !== dragIndex + 1;
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      {canReorder && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => moveFile(idx, -1)}
-                            disabled={idx === 0}
-                            className="rounded p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
-                            title="Nach oben"
-                          >
-                            <ArrowUp className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => moveFile(idx, 1)}
-                            disabled={idx === files.length - 1}
-                            className="rounded p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
-                            title="Nach unten"
-                          >
-                            <ArrowDown className="h-4 w-4" />
-                          </button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => removeFile(item.id)}
-                        className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-700"
-                        title="Entfernen"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </li>
+                return (
+                  <React.Fragment key={item.id}>
+                    {showLineAbove && (
+                      <li aria-hidden="true" className="relative py-1">
+                        <div className="h-0.5 w-full rounded-full bg-blue-600 relative">
+                          <span className="absolute -left-1 -top-1 h-2.5 w-2.5 rounded-full bg-blue-600" />
+                        </div>
+                      </li>
+                    )}
+                    <li
+                      draggable={canReorder}
+                      onDragStart={(e) => {
+                        if (!canReorder) return;
+                        setDragIndex(idx);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', String(idx));
+                      }}
+                      onDragOver={(e) => {
+                        if (!canReorder || dragIndex === null) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const insertAt = e.clientY < rect.top + rect.height / 2 ? idx : idx + 1;
+                        if (fileDropIndex !== insertAt) setFileDropIndex(insertAt);
+                      }}
+                      onDragEnd={() => {
+                        setDragIndex(null);
+                        setFileDropIndex(null);
+                      }}
+                      className={`flex items-center justify-between gap-3 border-b border-slate-100 last:border-b-0 py-2.5 px-2 text-sm transition-opacity ${
+                        canReorder ? 'cursor-grab active:cursor-grabbing' : ''
+                      } ${dragIndex === idx ? 'opacity-40' : ''}`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        {canReorder && (
+                          <GripVertical
+                            className="h-4 w-4 text-slate-400 shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                        {tool.id === 'merge' ? (
+                          <PdfThumbnail pdfBytes={item.bytes} altLabel={item.file.name} />
+                        ) : (
+                          <FileText className="h-4 w-4 text-blue-700 shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                          <span className="block truncate font-medium text-slate-900">
+                            {item.file.name}
+                          </span>
+                          <span className="block text-xs font-mono tabular-nums text-slate-500">
+                            {formatBytes(item.bytes.byteLength)}
+                            {item.pageCount ? ` · ${item.pageCount} S.` : ''}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {canReorder && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => moveFile(idx, -1)}
+                              disabled={idx === 0}
+                              className="rounded p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                              title="Nach oben"
+                            >
+                              <ArrowUp className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => moveFile(idx, 1)}
+                              disabled={idx === files.length - 1}
+                              className="rounded p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                              title="Nach unten"
+                            >
+                              <ArrowDown className="h-4 w-4" />
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => removeFile(item.id)}
+                          className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-700"
+                          title="Entfernen"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </li>
+                    {showLineBelow && (
+                      <li aria-hidden="true" className="relative py-1">
+                        <div className="h-0.5 w-full rounded-full bg-blue-600 relative">
+                          <span className="absolute -left-1 -top-1 h-2.5 w-2.5 rounded-full bg-blue-600" />
+                        </div>
+                      </li>
+                    )}
+                  </React.Fragment>
                 );
               })}
             </ul>
@@ -660,7 +745,7 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
                     </button>
                   </div>
                   {splitMode === 'range' && (
-                    <div className="space-y-2.5 max-w-lg">
+                    <div className="space-y-2 max-w-xl">
                       <div className="flex items-center justify-between text-xs text-slate-600">
                         <span>
                           Seitenbereiche eingeben (z. B. <code className="font-mono">1-2, 4</code>)
@@ -671,40 +756,167 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
                           </span>
                         )}
                       </div>
-                      {splitRanges.map((rangeVal, rIdx) => (
-                        <div key={rIdx} className="flex items-center gap-2">
-                          <span className="w-20 shrink-0 text-xs font-medium text-slate-600">
-                            Bereich {rIdx + 1}
-                          </span>
-                          <input
-                            type="text"
-                            value={rangeVal}
-                            onChange={(e) => {
-                              const next = [...splitRanges];
-                              next[rIdx] = e.target.value;
-                              setSplitRanges(next);
-                            }}
-                            placeholder="z. B. 1-3, 5"
-                            className="flex-1 rounded-xl border border-slate-300 px-3.5 py-2 font-mono text-sm"
-                          />
-                          {splitRanges.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setSplitRanges((prev) => prev.filter((_, i) => i !== rIdx))
-                              }
-                              className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-700"
-                              title="Bereich entfernen"
-                              aria-label={`Bereich ${rIdx + 1} entfernen`}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          )}
-                        </div>
-                      ))}
+
+                      <div
+                        className="space-y-2"
+                        onDragOver={(e) => {
+                          if (rangeDragIndex !== null) e.preventDefault();
+                        }}
+                        onDrop={(e) => {
+                          if (rangeDragIndex === null || rangeDropIndex === null) return;
+                          e.preventDefault();
+                          const targetIdx =
+                            rangeDragIndex < rangeDropIndex ? rangeDropIndex - 1 : rangeDropIndex;
+                          reorderSplitRange(rangeDragIndex, targetIdx);
+                          setRangeDragIndex(null);
+                          setRangeDropIndex(null);
+                          setActiveRangeGripIdx(null);
+                        }}
+                        onDragLeave={(e) => {
+                          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                            setRangeDropIndex(null);
+                          }
+                        }}
+                      >
+                        {splitRanges.map((rangeItem, rIdx) => {
+                          const rangeErr = getSplitRangeError(rangeItem.value);
+                          const canReorderRange = splitRanges.length > 1;
+                          const showRangeLineAbove =
+                            canReorderRange &&
+                            rangeDragIndex !== null &&
+                            rangeDropIndex === rIdx &&
+                            rIdx !== rangeDragIndex &&
+                            rIdx !== rangeDragIndex + 1;
+                          const showRangeLineBelow =
+                            canReorderRange &&
+                            rIdx === splitRanges.length - 1 &&
+                            rangeDragIndex !== null &&
+                            rangeDropIndex === splitRanges.length &&
+                            splitRanges.length !== rangeDragIndex &&
+                            splitRanges.length !== rangeDragIndex + 1;
+
+                          return (
+                            <React.Fragment key={rangeItem.id}>
+                              {showRangeLineAbove && (
+                                <div aria-hidden="true" className="relative py-0.5">
+                                  <div className="h-0.5 w-full rounded-full bg-blue-600 relative">
+                                    <span className="absolute -left-1 -top-1 h-2.5 w-2.5 rounded-full bg-blue-600" />
+                                  </div>
+                                </div>
+                              )}
+                              <div
+                                draggable={canReorderRange && activeRangeGripIdx === rIdx}
+                                onDragStart={(e) => {
+                                  if (!canReorderRange) return;
+                                  setRangeDragIndex(rIdx);
+                                  e.dataTransfer.effectAllowed = 'move';
+                                  e.dataTransfer.setData('text/plain', String(rIdx));
+                                }}
+                                onDragOver={(e) => {
+                                  if (!canReorderRange || rangeDragIndex === null) return;
+                                  e.preventDefault();
+                                  e.dataTransfer.dropEffect = 'move';
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  const insertAt =
+                                    e.clientY < rect.top + rect.height / 2 ? rIdx : rIdx + 1;
+                                  if (rangeDropIndex !== insertAt) setRangeDropIndex(insertAt);
+                                }}
+                                onDragEnd={() => {
+                                  setRangeDragIndex(null);
+                                  setRangeDropIndex(null);
+                                  setActiveRangeGripIdx(null);
+                                }}
+                                className={`rounded-xl p-1.5 transition-colors ${
+                                  rangeErr ? 'bg-rose-50/90 ring-1 ring-rose-300' : ''
+                                } ${rangeDragIndex === rIdx ? 'opacity-45' : ''}`}
+                              >
+                                <div className="flex items-center gap-2">
+                                  {canReorderRange && (
+                                    <button
+                                      type="button"
+                                      onPointerDown={() => setActiveRangeGripIdx(rIdx)}
+                                      onMouseEnter={() => setActiveRangeGripIdx(rIdx)}
+                                      onMouseLeave={() => {
+                                        if (rangeDragIndex === null) setActiveRangeGripIdx(null);
+                                      }}
+                                      className="cursor-grab active:cursor-grabbing rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0"
+                                      title="Bereich verschieben"
+                                      aria-label={`Bereich ${rIdx + 1} verschieben`}
+                                    >
+                                      <GripVertical className="h-4 w-4" />
+                                    </button>
+                                  )}
+                                  <span
+                                    className={`w-20 shrink-0 text-xs font-medium ${
+                                      rangeErr ? 'text-rose-700' : 'text-slate-600'
+                                    }`}
+                                  >
+                                    Bereich {rIdx + 1}
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={rangeItem.value}
+                                    aria-invalid={Boolean(rangeErr)}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setSplitRanges((prev) =>
+                                        prev.map((item, idx) =>
+                                          idx === rIdx ? { ...item, value: val } : item
+                                        )
+                                      );
+                                    }}
+                                    placeholder="z. B. 1-3, 5"
+                                    className={`flex-1 rounded-xl border px-3.5 py-2 font-mono text-sm outline-none transition-colors ${
+                                      rangeErr
+                                        ? 'border-rose-500 bg-white text-rose-900 focus:border-rose-600 focus:ring-2 focus:ring-rose-200'
+                                        : 'border-slate-300 bg-white text-slate-900 focus:border-blue-500'
+                                    }`}
+                                  />
+                                  {splitRanges.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSplitRanges((prev) => prev.filter((_, i) => i !== rIdx))
+                                      }
+                                      className="rounded-lg p-2 text-slate-400 hover:bg-rose-100 hover:text-rose-700"
+                                      title="Bereich entfernen"
+                                      aria-label={`Bereich ${rIdx + 1} entfernen`}
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                    </button>
+                                  )}
+                                </div>
+                                {rangeErr && (
+                                  <p
+                                    role="alert"
+                                    className={`mt-1 text-xs font-medium text-rose-600 ${
+                                      canReorderRange ? 'pl-28' : 'pl-22'
+                                    }`}
+                                  >
+                                    {rangeErr}
+                                  </p>
+                                )}
+                              </div>
+                              {showRangeLineBelow && (
+                                <div aria-hidden="true" className="relative py-0.5">
+                                  <div className="h-0.5 w-full rounded-full bg-blue-600 relative">
+                                    <span className="absolute -left-1 -top-1 h-2.5 w-2.5 rounded-full bg-blue-600" />
+                                  </div>
+                                </div>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </div>
+
                       <button
                         type="button"
-                        onClick={() => setSplitRanges((prev) => [...prev, ''])}
+                        onClick={() =>
+                          setSplitRanges((prev) => [
+                            ...prev,
+                            { id: crypto.randomUUID(), value: '' },
+                          ])
+                        }
                         className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 hover:border-blue-400 hover:bg-blue-50/50 hover:text-blue-800 transition-colors"
                       >
                         <Plus className="h-3.5 w-3.5" />
@@ -1089,7 +1301,7 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
                       Wie möchtest du die Bereiche speichern?
                     </h3>
                     <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                      Du hast {splitRanges.filter((r) => r.trim()).length} Seitenbereiche
+                      Du hast {splitRanges.filter((r) => r.value.trim()).length} Seitenbereiche
                       angegeben. Wähle das gewünschte Exportformat:
                     </p>
                   </div>

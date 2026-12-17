@@ -1,4 +1,5 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { GLOSSARY } from '../../data/glossary';
 
 interface LongHoverTooltipProps {
@@ -12,6 +13,8 @@ interface LongHoverTooltipProps {
  * - Öffnet erst nach ruhigem Verweilen (~700 ms), damit normales Arbeiten nicht gestört wird.
  * - Tastaturnutzer erhalten die Erklärung sofort bei Fokus (`onFocus`).
  * - Touch-Geräte öffnen den Tooltip über kurzes Antippen (`onClick`).
+ * - Wird per Portal direkt im `document.body` (`position: fixed`) gerendert,
+ *   damit er über Modals hinausragen darf und niemals abgeschnitten wird.
  */
 export const LongHoverTooltip: React.FC<LongHoverTooltipProps> = ({
   termKey,
@@ -20,9 +23,10 @@ export const LongHoverTooltip: React.FC<LongHoverTooltipProps> = ({
 }) => {
   const entry = GLOSSARY[termKey];
   const [open, setOpen] = useState(false);
-  const [positionAbove, setPositionAbove] = useState(true);
+  const [coords, setCoords] = useState<{ top: number; left: number }>({ top: -9999, left: -9999 });
   const timerRef = useRef<number | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const tooltipRef = useRef<HTMLSpanElement | null>(null);
   const tooltipId = useId();
 
   useEffect(() => {
@@ -31,18 +35,49 @@ export const LongHoverTooltip: React.FC<LongHoverTooltipProps> = ({
     };
   }, []);
 
+  useLayoutEffect(() => {
+    if (!open || !triggerRef.current || !tooltipRef.current) return;
+
+    const updatePosition = () => {
+      if (!triggerRef.current || !tooltipRef.current) return;
+      const triggerRect = triggerRef.current.getBoundingClientRect();
+      const tipRect = tooltipRef.current.getBoundingClientRect();
+      const margin = 12;
+
+      // Horizontal zentriert am Begriff, aber sicher innerhalb des Viewports
+      const idealLeft = triggerRect.left + triggerRect.width / 2 - tipRect.width / 2;
+      const left = Math.max(
+        margin,
+        Math.min(window.innerWidth - tipRect.width - margin, idealLeft)
+      );
+
+      // Bevorzugt oberhalb; falls oben zu wenig Platz ist, unterhalb anzeigen
+      const spaceAbove = triggerRect.top - margin;
+      const spaceBelow = window.innerHeight - triggerRect.bottom - margin;
+      let top: number;
+      if (spaceAbove >= tipRect.height + 8 || spaceAbove >= spaceBelow) {
+        top = Math.max(margin, triggerRect.top - tipRect.height - 8);
+      } else {
+        top = Math.min(window.innerHeight - tipRect.height - margin, triggerRect.bottom + 8);
+      }
+
+      setCoords({ top, left });
+    };
+
+    updatePosition();
+    window.addEventListener('scroll', updatePosition, true);
+    window.addEventListener('resize', updatePosition);
+    return () => {
+      window.removeEventListener('scroll', updatePosition, true);
+      window.removeEventListener('resize', updatePosition);
+    };
+  }, [open]);
+
   if (!entry) {
     return <span>{children ?? termKey}</span>;
   }
 
-  const updatePlacement = () => {
-    if (!triggerRef.current) return;
-    const rect = triggerRef.current.getBoundingClientRect();
-    setPositionAbove(rect.top > 180);
-  };
-
   const handleMouseEnter = () => {
-    updatePlacement();
     if (timerRef.current) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
       setOpen(true);
@@ -58,7 +93,6 @@ export const LongHoverTooltip: React.FC<LongHoverTooltipProps> = ({
   };
 
   const handleFocus = () => {
-    updatePlacement();
     setOpen(true);
   };
 
@@ -68,9 +102,34 @@ export const LongHoverTooltip: React.FC<LongHoverTooltipProps> = ({
 
   const handleClick = (e: React.MouseEvent) => {
     e.stopPropagation();
-    updatePlacement();
     setOpen((prev) => !prev);
   };
+
+  const tooltipNode =
+    open && typeof document !== 'undefined'
+      ? createPortal(
+          <span
+            ref={tooltipRef}
+            id={tooltipId}
+            role="tooltip"
+            style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
+            className="fixed z-[100] w-[min(20rem,calc(100vw-1.5rem))] rounded-xl border border-slate-700 bg-slate-900 p-3.5 text-left text-xs text-slate-100 shadow-2xl pointer-events-none"
+          >
+            <span className="block font-display text-sm font-semibold text-white">
+              {entry.shortTitle}
+            </span>
+            <span className="mt-1.5 block leading-relaxed text-slate-200">
+              {entry.explanation}
+            </span>
+            {entry.example && (
+              <span className="mt-2 block border-t border-slate-700 pt-1.5 text-[11px] text-slate-300">
+                Beispiel: {entry.example}
+              </span>
+            )}
+          </span>,
+          document.body
+        )
+      : null;
 
   return (
     <span className="relative inline-block">
@@ -87,28 +146,7 @@ export const LongHoverTooltip: React.FC<LongHoverTooltipProps> = ({
       >
         {children ?? entry.term}
       </button>
-
-      {open && (
-        <span
-          id={tooltipId}
-          role="tooltip"
-          className={`fixed sm:absolute left-1/2 -translate-x-1/2 z-50 w-72 sm:w-80 rounded-xl border border-slate-200 bg-slate-900 p-3.5 text-left text-xs text-slate-100 shadow-xl pointer-events-none ${
-            positionAbove ? 'bottom-full mb-2' : 'top-full mt-2'
-          }`}
-        >
-          <span className="block font-display text-sm font-semibold text-white">
-            {entry.shortTitle}
-          </span>
-          <span className="mt-1.5 block leading-relaxed text-slate-200">
-            {entry.explanation}
-          </span>
-          {entry.example && (
-            <span className="mt-2 block border-t border-slate-700 pt-1.5 text-[11px] text-slate-300">
-              Beispiel: {entry.example}
-            </span>
-          )}
-        </span>
-      )}
+      {tooltipNode}
     </span>
   );
 };

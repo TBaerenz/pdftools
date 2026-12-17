@@ -41,23 +41,42 @@ export function parsePageRanges(input: string, maxPages: number): number[] {
     return Array.from({ length: maxPages }, (_, i) => i);
   }
   const indices = new Set<number>();
-  const parts = trimmed.split(',').map((s) => s.trim()).filter(Boolean);
+  const rawParts = trimmed.split(',');
+  const parts = rawParts.map((s) => s.trim());
+
+  if (parts.some((p) => p.length === 0)) {
+    throw new Error('Ungültige Eingabe – bitte kein leeres Komma verwenden (z. B. 1-3, 5).');
+  }
 
   for (const part of parts) {
     if (part.includes('-')) {
-      const [startRaw, endRaw] = part.split('-').map((n) => parseInt(n.trim(), 10));
-      if (!Number.isFinite(startRaw) || !Number.isFinite(endRaw)) {
-        throw new Error(`Ungültiger Seitenbereich: „${part}“`);
+      const bounds = part.split('-').map((n) => n.trim());
+      if (bounds.length !== 2 || !/^\d+$/.test(bounds[0]) || !/^\d+$/.test(bounds[1])) {
+        throw new Error(
+          `Ungültiger Seitenbereich „${part}“ – bitte nur Zahlen im Format „Start-Ende“ (z. B. 1-3) eingeben.`
+        );
       }
-      const start = Math.max(1, Math.min(startRaw, endRaw));
-      const end = Math.min(maxPages, Math.max(startRaw, endRaw));
+      const startRaw = parseInt(bounds[0], 10);
+      const endRaw = parseInt(bounds[1], 10);
+      if (startRaw < 1 || startRaw > maxPages || endRaw < 1 || endRaw > maxPages) {
+        throw new Error(
+          `Seitenbereich „${part}“ liegt außerhalb der vorhandenen Seiten (1–${maxPages}).`
+        );
+      }
+      const start = Math.min(startRaw, endRaw);
+      const end = Math.max(startRaw, endRaw);
       for (let p = start; p <= end; p++) {
         indices.add(p - 1);
       }
     } else {
+      if (!/^\d+$/.test(part)) {
+        throw new Error(
+          `Ungültige Eingabe „${part}“ – bitte nur Seitenzahlen, Kommas und Bindestriche verwenden.`
+        );
+      }
       const pageNum = parseInt(part, 10);
-      if (!Number.isFinite(pageNum) || pageNum < 1 || pageNum > maxPages) {
-        throw new Error(`Seite „${part}“ liegt außerhalb von 1–${maxPages}.`);
+      if (pageNum < 1 || pageNum > maxPages) {
+        throw new Error(`Seite ${pageNum} existiert nicht (Dokument hat 1–${maxPages} Seiten).`);
       }
       indices.add(pageNum - 1);
     }

@@ -37,6 +37,10 @@ describe('pdfCore Algorithmen', () => {
     expect(parsePageRanges('1-2, 4', 5)).toEqual([0, 1, 3]);
     expect(parsePageRanges('', 3)).toEqual([0, 1, 2]);
     expect(() => parsePageRanges('9', 3)).toThrow();
+    expect(() => parsePageRanges('1-9', 3)).toThrow();
+    expect(() => parsePageRanges('1a', 5)).toThrow();
+    expect(() => parsePageRanges('abc', 5)).toThrow();
+    expect(() => parsePageRanges('1-2,', 5)).toThrow();
   });
 
   it('teilt ein 3-seitiges PDF in Einzelseiten oder einen Bereich', async () => {
