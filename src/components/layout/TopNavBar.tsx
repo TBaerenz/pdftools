@@ -151,6 +151,29 @@ export const TopNavBar: React.FC = () => {
     );
   };
 
+  const renderExternalConverterLink = () => (
+    <div className="mt-1.5 border-t border-slate-100 pt-1.5">
+      <a
+        href="https://tbaerenz.github.io/converter/"
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={() => {
+          setOpenMenu(null);
+          setHoveredInfoId(null);
+        }}
+        className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm text-blue-700 hover:bg-blue-50 transition-colors focus-visible:outline-2 focus-visible:outline-blue-600"
+      >
+        <span className="min-w-0">
+          <span className="block font-medium">Weitere Dateiformate konvertieren</span>
+          <span className="block text-[11px] text-slate-500 font-normal truncate">
+            Audio, Video, Bilder, Archive & mehr
+          </span>
+        </span>
+        <ExternalLink className="h-4 w-4 shrink-0 text-blue-600" aria-hidden="true" />
+      </a>
+    </div>
+  );
+
   return (
     <header
       ref={navRef}
@@ -260,6 +283,7 @@ export const TopNavBar: React.FC = () => {
                       <div className="mt-1 space-y-0.5">
                         {meta.tools.map((t) => renderDropdownItem(t))}
                       </div>
+                      {catKey === 'convert' && renderExternalConverterLink()}
                     </div>
                   )}
                 </div>
@@ -299,6 +323,7 @@ export const TopNavBar: React.FC = () => {
                       <div className="mt-1 space-y-0.5">
                         {meta.tools.map((t) => renderDropdownItem(t))}
                       </div>
+                      {catKey === 'convert' && renderExternalConverterLink()}
                     </div>
                   );
                 })}
