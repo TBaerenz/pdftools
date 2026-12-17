@@ -49,6 +49,7 @@ import {
 } from '../../utils/companionHtmlParser';
 import { PdfEditPageCanvas } from './PdfEditPageCanvas';
 import { CompanionEditorPane } from './CompanionEditorPane';
+import { CompanionExportPreview } from './CompanionExportPreview';
 
 interface RenderedArrowCoord {
   id: string;
@@ -100,6 +101,10 @@ export const PdfEditorWorkspace: React.FC = () => {
   const [pdfFileName, setPdfFileName] = useState<string>('');
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [pdfDoc, setPdfDoc] = useState<Awaited<ReturnType<typeof loadPdfDocument>> | null>(null);
+  const [firstPageSizePt, setFirstPageSizePt] = useState<{ widthPt: number; heightPt: number }>({
+    widthPt: 595,
+    heightPt: 842,
+  });
   const [zoom, setZoom] = useState(1.15);
 
   const [annotations, setAnnotations] = useState<PdfTextBoxAnnotation[]>([]);
@@ -163,6 +168,22 @@ export const PdfEditorWorkspace: React.FC = () => {
   useEffect(() => {
     setActiveEngine('pdf-lib');
   }, [setActiveEngine]);
+
+  useEffect(() => {
+    if (!pdfDoc) return;
+    let cancelled = false;
+    pdfDoc
+      .getPage(1)
+      .then((page) => {
+        if (cancelled) return;
+        const vp = page.getViewport({ scale: 1 });
+        setFirstPageSizePt({ widthPt: vp.width, heightPt: vp.height });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfDoc]);
 
   const normalizePagesArray = (numPages: number, existing?: string[], legacyHtml?: string) => {
     const arr = Array.from({ length: numPages }, (_, i) => existing?.[i] ?? '');
@@ -1412,7 +1433,7 @@ export const PdfEditorWorkspace: React.FC = () => {
       </div>
 
       {/* Dialog: Export mit oder ohne Begleitdokument */}
-      {exportChoiceOpen && (
+      {exportChoiceOpen && pdfBytes && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
           onClick={() => setExportChoiceOpen(false)}
@@ -1420,7 +1441,7 @@ export const PdfEditorWorkspace: React.FC = () => {
           <div
             role="dialog"
             aria-modal="true"
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
+            className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
@@ -1444,68 +1465,108 @@ export const PdfEditorWorkspace: React.FC = () => {
             </div>
 
             <div className="space-y-3">
-              {/* Breite des Begleitdokuments in der exportierten PDF */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="companion-width-range"
-                    className="text-xs font-semibold text-slate-800"
-                  >
-                    Breite des Begleitdokuments im Export
-                  </label>
-                  <span className="font-mono tabular-nums text-xs font-medium text-blue-700">
-                    {companionWidthPt} pt ({(companionWidthPt * 0.035278).toFixed(1)} cm)
-                  </span>
-                </div>
-                <input
-                  id="companion-width-range"
-                  type="range"
-                  min={180}
-                  max={600}
-                  step={10}
-                  value={companionWidthPt}
-                  onChange={(e) => setCompanionWidthPt(Number(e.target.value))}
-                  className="w-full accent-blue-700 cursor-pointer"
-                />
-                <div className="flex flex-wrap gap-1.5">
-                  {[
-                    { label: 'Schmal', value: 220 },
-                    { label: 'Standard', value: 320 },
-                    { label: 'Breit', value: 420 },
-                    { label: 'Sehr breit', value: 520 },
-                  ].map((preset) => (
+              {/* Kasten 1: Mit Begleitdokument & Pfeilen exportieren (inkl. Breiten-Auswahl & Live-Vorschau) */}
+              {(() => {
+                const matchedPdfWidthPt = Math.round(firstPageSizePt.widthPt);
+                const sliderMaxPt = Math.max(720, Math.ceil(matchedPdfWidthPt / 10) * 10 + 120);
+                const presets = [
+                  { label: 'Schmal', value: 220 },
+                  { label: 'Standard', value: 320 },
+                  { label: 'Breit', value: 420 },
+                  { label: 'Mit PDF-Seite bündig', value: matchedPdfWidthPt },
+                ];
+
+                return (
+                  <div className="rounded-xl border-2 border-blue-600 bg-blue-50/70 p-4 space-y-3.5">
+                    <div>
+                      <div className="flex items-center gap-2 font-display text-sm font-semibold text-blue-950">
+                        <Columns2 className="h-4 w-4 text-blue-700" />
+                        <span>Mit Begleitdokument & Pfeilen exportieren</span>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-700 leading-relaxed">
+                        Jede Seite wird nach links erweitert und zeigt das passende Begleitdokument
+                        (wächst bei Bedarf nach unten mit), rechts das PDF samt Randnotizen sowie
+                        alle Verbindungspfeile.
+                      </p>
+                    </div>
+
+                    {/* Auswahlmöglichkeiten + gleichzeitiger Slider für die Breite */}
+                    <div className="rounded-lg border border-blue-200/80 bg-white/85 p-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label
+                          htmlFor="companion-width-range"
+                          className="text-xs font-semibold text-slate-800"
+                        >
+                          Breite des Begleitdokuments (linker Rand)
+                        </label>
+                        <span className="font-mono tabular-nums text-xs font-semibold text-blue-700">
+                          {companionWidthPt} pt ({(companionWidthPt * 0.035278).toFixed(1)} cm)
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {presets.map((preset) => {
+                          const isSelected = companionWidthPt === preset.value;
+                          return (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() => setCompanionWidthPt(preset.value)}
+                              className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                                isSelected
+                                  ? 'border-blue-700 bg-blue-700 text-white shadow-2xs'
+                                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {preset.label} ({preset.value} pt)
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-[10px] font-mono text-slate-500 shrink-0">180 pt</span>
+                        <input
+                          id="companion-width-range"
+                          type="range"
+                          min={180}
+                          max={sliderMaxPt}
+                          step={1}
+                          value={Math.min(sliderMaxPt, Math.max(180, companionWidthPt))}
+                          onChange={(e) => setCompanionWidthPt(Number(e.target.value))}
+                          className="w-full accent-blue-700 cursor-pointer"
+                        />
+                        <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                          {sliderMaxPt} pt
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Live-Vorschau als echtes gerendertes Bild der Export-Seite */}
+                    <CompanionExportPreview
+                      pdfBytes={pdfBytes}
+                      companionWidthPt={companionWidthPt}
+                      pdfPageWidthPt={firstPageSizePt.widthPt}
+                      companionPagesHtml={companionPagesHtml}
+                      companionLineHeight={companionLineHeight}
+                      annotations={annotations}
+                      shapes={shapes}
+                      arrows={arrows}
+                    />
+
                     <button
-                      key={preset.value}
                       type="button"
-                      onClick={() => setCompanionWidthPt(preset.value)}
-                      className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                        companionWidthPt === preset.value
-                          ? 'border-blue-600 bg-blue-700 text-white'
-                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                      }`}
+                      onClick={() => executePdfExport(true)}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-blue-800 transition-colors shadow-xs"
                     >
-                      {preset.label} ({preset.value} pt)
+                      <Download className="h-4 w-4" />
+                      <span>Mit Begleitdokument & Pfeilen exportieren</span>
                     </button>
-                  ))}
-                </div>
-              </div>
+                  </div>
+                );
+              })()}
 
-              <button
-                type="button"
-                onClick={() => executePdfExport(true)}
-                className="w-full rounded-xl border-2 border-blue-600 bg-blue-50/70 p-4 text-left hover:bg-blue-50 transition-colors"
-              >
-                <div className="flex items-center gap-2 font-display text-sm font-semibold text-blue-950">
-                  <Columns2 className="h-4 w-4 text-blue-700" />
-                  <span>Mit Begleitdokument & Pfeilen exportieren</span>
-                </div>
-                <p className="mt-1 text-xs text-slate-700 leading-relaxed">
-                  Jede Seite wird erweitert und zeigt links die komplette dazugehörige
-                  Begleitdokument-Seite (wächst bei Bedarf nach unten mit), rechts das PDF samt
-                  Randnotizen sowie alle Verbindungspfeile.
-                </p>
-              </button>
-
+              {/* Kasten 2: Ohne Begleitdokument */}
               <button
                 type="button"
                 onClick={() => executePdfExport(false)}

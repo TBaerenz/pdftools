@@ -863,7 +863,7 @@ export async function exportEditedPdfWithCompanionBytes(
   const OUTER_MARGIN = 24;
   const COMPANION_W =
     typeof companionWidthPt === 'number' && Number.isFinite(companionWidthPt)
-      ? Math.max(160, Math.min(800, companionWidthPt))
+      ? Math.max(160, Math.min(1200, companionWidthPt))
       : 320;
   const COMPANION_PAD = 18;
   const COMPANION_HEADER_H = 26;
