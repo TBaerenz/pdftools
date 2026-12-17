@@ -51,9 +51,10 @@
   outline: none;
 }
 
-.tiptap-editor p {
-  margin-bottom: 0.65rem;
-  line-height: 1.65;
+.tiptap-editor p,
+.tiptap-editor li {
+  margin-bottom: 0.45rem;
+  line-height: var(--companion-lh, 1.65);
 }
 
 .tiptap-editor h1 {

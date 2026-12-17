@@ -35,6 +35,8 @@ import {
 import { SignToolPanel } from './SignToolPanel';
 import { CropPreviewBox } from './CropPreviewBox';
 import { PdfThumbnail } from './PdfThumbnail';
+import { RotatePagesPanel } from './RotatePagesPanel';
+import { PageNumbersPreviewBox } from './PageNumbersPreviewBox';
 
 interface LoadedFileItem {
   id: string;
@@ -63,8 +65,7 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
     { id: crypto.randomUUID(), value: '1-2' },
   ]);
   const [splitChoiceOpen, setSplitChoiceOpen] = useState(false);
-  const [rotateRange, setRotateRange] = useState('');
-  const [rotateDeg, setRotateDeg] = useState<90 | 180 | 270>(90);
+  const [rotatePerPageDeg, setRotatePerPageDeg] = useState<number[]>([]);
   const [cropMm, setCropMm] = useState({ top: 10, right: 10, bottom: 10, left: 10 });
   const [pageNumPos, setPageNumPos] = useState<'bottom-center' | 'bottom-right' | 'top-center'>(
     'bottom-center'
@@ -98,7 +99,7 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
     setOwnerPassword('');
     setSplitRanges([{ id: crypto.randomUUID(), value: '1-2' }]);
     setSplitChoiceOpen(false);
-    setRotateRange('');
+    setRotatePerPageDeg([]);
     setDragIndex(null);
     setFileDropIndex(null);
     setRangeDragIndex(null);
@@ -130,7 +131,12 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
     if (tool.multipleFiles) {
       setFiles((prev) => [...prev, ...loaded]);
     } else {
-      setFiles(loaded.slice(0, 1));
+      const single = loaded.slice(0, 1);
+      setFiles(single);
+      if (tool.id === 'rotate') {
+        const pages = single[0]?.pageCount || 1;
+        setRotatePerPageDeg(Array(pages).fill(0));
+      }
     }
   };
 
@@ -330,14 +336,22 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
         }
 
         case 'rotate': {
+          const total = primary.pageCount || rotatePerPageDeg.length || 1;
+          const normalized = Array.from(
+            { length: total },
+            (_, idx) => ((rotatePerPageDeg[idx] ?? 0) % 360 + 360) % 360
+          );
+          const changedCount = normalized.filter((d) => d !== 0).length;
+          if (changedCount === 0) {
+            throw new Error('Bitte drehe mindestens eine Seite vor dem Speichern.');
+          }
           const rotated = (await runPdfWorker({
-            action: 'rotate',
+            action: 'rotate-per-page',
             pdfBytes: primary.bytes,
-            addDegrees: rotateDeg,
-            rangeString: rotateRange,
+            addedDegreesPerPage: normalized,
           })) as Uint8Array;
           outputs = [{ name: `${baseName}_gedreht.pdf`, bytes: rotated, mimeType: 'application/pdf' }];
-          message = `Seiten lokal um ${rotateDeg}° gedreht.`;
+          message = `${changedCount} Seite(n) lokal gedreht.`;
           break;
         }
 
@@ -928,41 +942,12 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
               )}
 
               {tool.id === 'rotate' && (
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <span className="block text-sm font-medium text-slate-700 mb-2">
-                      Drehwinkel wählen
-                    </span>
-                    <div className="flex gap-2">
-                      {([90, 180, 270] as const).map((deg) => (
-                        <button
-                          key={deg}
-                          type="button"
-                          onClick={() => setRotateDeg(deg)}
-                          className={`flex-1 rounded-xl border px-3 py-2 text-sm font-medium ${
-                            rotateDeg === deg
-                              ? 'border-blue-600 bg-blue-50 text-blue-900'
-                              : 'border-slate-200 text-slate-700 hover:bg-slate-50'
-                          }`}
-                        >
-                          {deg === 90 ? '90° rechts' : deg === 180 ? '180°' : '90° links'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <label className="block text-sm">
-                    <span className="font-medium text-slate-700">
-                      Seiten (leer = alle Seiten)
-                    </span>
-                    <input
-                      type="text"
-                      value={rotateRange}
-                      onChange={(e) => setRotateRange(e.target.value)}
-                      placeholder="Alle Seiten oder z. B. 1, 3-4"
-                      className="mt-2 w-full rounded-xl border border-slate-300 px-3.5 py-2 font-mono text-sm"
-                    />
-                  </label>
-                </div>
+                <RotatePagesPanel
+                  pdfBytes={files[0].bytes}
+                  pageCount={files[0].pageCount || 1}
+                  addedDegrees={rotatePerPageDeg}
+                  onChangeDegrees={setRotatePerPageDeg}
+                />
               )}
 
               {tool.id === 'crop' && (
@@ -1013,55 +998,65 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
               )}
 
               {tool.id === 'page-numbers' && (
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 text-sm">
-                  <label className="block">
-                    <span className="font-medium text-slate-700">Position</span>
-                    <select
-                      value={pageNumPos}
-                      onChange={(e) =>
-                        setPageNumPos(
-                          e.target.value as 'bottom-center' | 'bottom-right' | 'top-center'
-                        )
-                      }
-                      className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2"
-                    >
-                      <option value="bottom-center">Unten mittig</option>
-                      <option value="bottom-right">Unten rechts</option>
-                      <option value="top-center">Oben mittig</option>
-                    </select>
-                  </label>
-                  <label className="block">
-                    <span className="font-medium text-slate-700">Format</span>
-                    <select
-                      value={pageNumFormat}
-                      onChange={(e) => setPageNumFormat(e.target.value as 'number' | 'of')}
-                      className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2"
-                    >
-                      <option value="of">Seite 1 von N</option>
-                      <option value="number">Nur Zahl (1, 2, 3)</option>
-                    </select>
-                  </label>
-                  <label className="block">
-                    <span className="font-medium text-slate-700">Startnummer</span>
-                    <input
-                      type="number"
-                      min={1}
-                      value={pageNumStart}
-                      onChange={(e) => setPageNumStart(Math.max(1, Number(e.target.value)))}
-                      className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono tabular-nums"
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="font-medium text-slate-700">Schriftgröße (pt)</span>
-                    <input
-                      type="number"
-                      min={8}
-                      max={24}
-                      value={pageNumSize}
-                      onChange={(e) => setPageNumSize(Math.max(8, Number(e.target.value)))}
-                      className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono tabular-nums"
-                    />
-                  </label>
+                <div className="grid gap-6 lg:grid-cols-2 items-start">
+                  <div className="grid gap-4 sm:grid-cols-2 text-sm">
+                    <label className="block">
+                      <span className="font-medium text-slate-700">Position</span>
+                      <select
+                        value={pageNumPos}
+                        onChange={(e) =>
+                          setPageNumPos(
+                            e.target.value as 'bottom-center' | 'bottom-right' | 'top-center'
+                          )
+                        }
+                        className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2"
+                      >
+                        <option value="bottom-center">Unten mittig</option>
+                        <option value="bottom-right">Unten rechts</option>
+                        <option value="top-center">Oben mittig</option>
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="font-medium text-slate-700">Format</span>
+                      <select
+                        value={pageNumFormat}
+                        onChange={(e) => setPageNumFormat(e.target.value as 'number' | 'of')}
+                        className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2"
+                      >
+                        <option value="of">Seite 1 von N</option>
+                        <option value="number">Nur Zahl (1, 2, 3)</option>
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="font-medium text-slate-700">Startnummer</span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={pageNumStart}
+                        onChange={(e) => setPageNumStart(Math.max(1, Number(e.target.value)))}
+                        className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono tabular-nums"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="font-medium text-slate-700">Schriftgröße (pt)</span>
+                      <input
+                        type="number"
+                        min={8}
+                        max={24}
+                        value={pageNumSize}
+                        onChange={(e) => setPageNumSize(Math.max(8, Number(e.target.value)))}
+                        className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono tabular-nums"
+                      />
+                    </label>
+                  </div>
+                  <PageNumbersPreviewBox
+                    pdfBytes={files[0].bytes}
+                    pageCount={files[0].pageCount || 1}
+                    position={pageNumPos}
+                    format={pageNumFormat}
+                    startAt={pageNumStart}
+                    fontSize={pageNumSize}
+                  />
                 </div>
               )}
 
@@ -1156,7 +1151,7 @@ export const StandardToolWorkspace: React.FC<{ tool: ToolDefinition }> = ({ tool
 
               {tool.id === 'pdf-to-word' && (
                 <p className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 leading-relaxed">
-                  <strong>Transparenz-Hinweis:</strong> Der Text wird lokal über{' '}
+                  <strong>Hinweis:</strong> Der Text wird lokal über{' '}
                   <code>pdfjs-dist</code> ausgelesen und mit <code>docx</code> als Word-Datei
                   aufgebaut. Bei komplexen Mehrspalten-Layouts oder eingescannten Bildern ohne
                   Textschicht kann die Formatierung vereinfacht werden.

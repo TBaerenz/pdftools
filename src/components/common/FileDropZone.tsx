@@ -1,6 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { FileUp, Sparkles } from 'lucide-react';
-import { createSampleGermanPdf } from '../../utils/samplePdf';
+import { FileUp } from 'lucide-react';
 
 interface FileDropZoneProps {
   accept: string;
@@ -8,7 +7,6 @@ interface FileDropZoneProps {
   label: string;
   subLabel: string;
   onFilesSelected: (files: File[]) => void;
-  allowSamplePdf?: boolean;
 }
 
 export const FileDropZone: React.FC<FileDropZoneProps> = ({
@@ -17,7 +15,6 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
   label,
   subLabel,
   onFilesSelected,
-  allowSamplePdf = true,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -29,12 +26,6 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
     if (list.length > 0) {
       onFilesSelected(multiple ? list : [list[0]]);
     }
-  };
-
-  const handleSample = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    const sample = await createSampleGermanPdf();
-    onFilesSelected([sample]);
   };
 
   return (
@@ -86,16 +77,6 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
         <span className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white group-hover:bg-slate-800 transition-colors">
           Datei vom Gerät wählen
         </span>
-        {allowSamplePdf && accept.includes('.pdf') && (
-          <button
-            type="button"
-            onClick={handleSample}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
-            <span>Beispiel-PDF laden</span>
-          </button>
-        )}
       </div>
     </div>
   );

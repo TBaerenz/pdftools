@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import type { EngineType, ToolId } from '../types/tools';
+import type { ActiveViewId, EngineType, ToolId } from '../types/tools';
 
 export const WASM_CACHE_NAME = 'lokalpdf-wasm-cache-v1';
 const PULSE_STORAGE_KEY = 'lokalpdf_attention_pulse_count';
@@ -11,8 +11,8 @@ interface CachedEngineInfo {
 }
 
 interface PrivacyEngineContextValue {
-  activeToolId: ToolId;
-  setActiveToolId: (id: ToolId) => void;
+  activeToolId: ActiveViewId;
+  setActiveToolId: (id: ActiveViewId) => void;
   processedBytesTotal: number;
   addProcessedBytes: (bytes: number) => void;
   activeEngine: EngineType;
@@ -36,7 +36,7 @@ interface PrivacyEngineContextValue {
 const PrivacyEngineContext = createContext<PrivacyEngineContextValue | null>(null);
 
 export const PrivacyEngineProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [activeToolId, setActiveToolId] = useState<ToolId>('split');
+  const [activeToolId, setActiveToolId] = useState<ActiveViewId>('home');
   const [processedBytesTotal, setProcessedBytesTotal] = useState<number>(0);
   const [activeEngine, setActiveEngine] = useState<EngineType>('pdf-lib');
   const [cachedEngines, setCachedEngines] = useState<CachedEngineInfo[]>([]);

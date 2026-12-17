@@ -9,6 +9,7 @@ import {
   mergePdfBytes,
   parsePageRanges,
   rotatePdfBytes,
+  rotatePdfPerPageBytes,
   signPdfBytes,
   splitPdfBytes,
   splitPdfMultiRangeBytes,
@@ -84,6 +85,15 @@ describe('pdfCore Algorithmen', () => {
     expect(loaded.getPage(1).getRotation().angle).toBe(0);
   });
 
+  it('dreht einzelne Seiten individuell per rotatePdfPerPageBytes', async () => {
+    const pdf = await makeTestPdf(3);
+    const rotated = await rotatePdfPerPageBytes(pdf, [90, 0, 270]);
+    const loaded = await PDFDocument.load(rotated);
+    expect(loaded.getPage(0).getRotation().angle).toBe(90);
+    expect(loaded.getPage(1).getRotation().angle).toBe(0);
+    expect(loaded.getPage(2).getRotation().angle).toBe(270);
+  });
+
   it('schneidet Ränder über MediaBox/CropBox sauber zu', async () => {
     const pdf = await makeTestPdf(1);
     const cropped = await cropPdfBytes(pdf, { top: 20, right: 30, bottom: 20, left: 30 });
@@ -150,6 +160,40 @@ describe('pdfCore Algorithmen', () => {
     // Ursprung war 595 x 842 -> muss in beide Dimensionen vergrößert worden sein!
     expect(size.width).toBeGreaterThan(595 + 120);
     expect(size.height).toBeGreaterThan(842 + 30);
+  });
+
+  it('berücksichtigt individuellen Zeilenabstand (lineHeight) beim PDF-Editor-Export abwärtskompatibel', async () => {
+    const pdf = await makeTestPdf(1);
+    const compactExport = await exportEditedPdfBytes(pdf, [
+      {
+        id: 'lh1',
+        pageIndex: 0,
+        xPt: 40,
+        yPt: 740,
+        widthPt: 200,
+        text: 'Zeile 1\nZeile 2\nZeile 3\nZeile 4',
+        fontSize: 14,
+        lineHeight: 1.0,
+        color: '#0f172a',
+      },
+    ]);
+    const wideExport = await exportEditedPdfBytes(pdf, [
+      {
+        id: 'lh2',
+        pageIndex: 0,
+        xPt: 40,
+        yPt: 740,
+        widthPt: 200,
+        text: 'Zeile 1\nZeile 2\nZeile 3\nZeile 4',
+        fontSize: 14,
+        lineHeight: 2.8,
+        color: '#0f172a',
+      },
+    ]);
+
+    const compactHeight = (await PDFDocument.load(compactExport)).getPage(0).getSize().height;
+    const wideHeight = (await PDFDocument.load(wideExport)).getPage(0).getSize().height;
+    expect(wideHeight).toBeGreaterThan(compactHeight);
   });
 
   it('erkennt Begleitdokument-Inhalte korrekt und hängt lange Begleitseiten nach unten wachsend an das PDF an', async () => {

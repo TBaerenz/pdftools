@@ -40,6 +40,7 @@ type WorkerPayload =
   | { action: 'split-multi'; pdfBytes: Uint8Array; ranges: string[]; combineIntoOne: boolean }
   | { action: 'merge'; files: Uint8Array[] }
   | { action: 'rotate'; pdfBytes: Uint8Array; addDegrees: 90 | 180 | 270; rangeString: string }
+  | { action: 'rotate-per-page'; pdfBytes: Uint8Array; addedDegreesPerPage: number[] }
   | { action: 'crop'; pdfBytes: Uint8Array; marginsPt: { top: number; right: number; bottom: number; left: number } }
   | {
       action: 'page-numbers';
@@ -73,6 +74,7 @@ type WorkerPayload =
       annotations: import('../types/tools').PdfTextBoxAnnotation[];
       companionPagesBlocks: import('../types/tools').CompanionBlock[][];
       arrows: import('../types/tools').CompanionArrowLink[];
+      companionLineHeight?: number;
     };
 
 export function runPdfWorker(

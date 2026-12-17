@@ -7,12 +7,15 @@ import { UnderTheHoodModal } from './components/common/UnderTheHoodModal';
 import { PrivacyOverviewModal } from './components/common/PrivacyOverviewModal';
 import { StandardToolWorkspace } from './components/tools/StandardToolWorkspace';
 import { PdfEditorWorkspace } from './components/editor/PdfEditorWorkspace';
+import { HomeOverview } from './components/home/HomeOverview';
 
 const MainShell: React.FC = () => {
   const { activeToolId } = usePrivacyEngine();
-  const activeTool = TOOLS_CATALOG.find((t) => t.id === activeToolId) || TOOLS_CATALOG[0];
+  const isHome = activeToolId === 'home';
+  const activeTool =
+    !isHome ? TOOLS_CATALOG.find((t) => t.id === activeToolId) || TOOLS_CATALOG[0] : null;
 
-  const isEditMode = activeTool.id === 'edit';
+  const isEditMode = activeTool?.id === 'edit';
 
   return (
     <div
@@ -25,11 +28,13 @@ const MainShell: React.FC = () => {
       <TopNavBar />
 
       <main className={isEditMode ? 'flex-1 min-h-0 flex flex-col overflow-y-auto' : 'flex-1'}>
-        {isEditMode ? (
+        {isHome ? (
+          <HomeOverview />
+        ) : isEditMode ? (
           <PdfEditorWorkspace />
-        ) : (
+        ) : activeTool ? (
           <StandardToolWorkspace tool={activeTool} />
-        )}
+        ) : null}
       </main>
 
       {!isEditMode && <PrivacyStatusBar />}

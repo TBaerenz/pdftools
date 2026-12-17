@@ -6,6 +6,7 @@ import {
   imagesToPdfBytes,
   mergePdfBytes,
   rotatePdfBytes,
+  rotatePdfPerPageBytes,
   signPdfBytes,
   splitPdfBytes,
   splitPdfMultiRangeBytes,
@@ -42,6 +43,12 @@ export type PdfWorkerRequest =
       pdfBytes: Uint8Array;
       addDegrees: 90 | 180 | 270;
       rangeString: string;
+    }
+  | {
+      id: string;
+      action: 'rotate-per-page';
+      pdfBytes: Uint8Array;
+      addedDegreesPerPage: number[];
     }
   | {
       id: string;
@@ -91,6 +98,7 @@ export type PdfWorkerRequest =
       annotations: PdfTextBoxAnnotation[];
       companionPagesBlocks: CompanionBlock[][];
       arrows: CompanionArrowLink[];
+      companionLineHeight?: number;
     };
 
 export type PdfWorkerResponse =
@@ -122,6 +130,9 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
       case 'rotate':
         result = await rotatePdfBytes(req.pdfBytes, req.addDegrees, req.rangeString);
         break;
+      case 'rotate-per-page':
+        result = await rotatePdfPerPageBytes(req.pdfBytes, req.addedDegreesPerPage);
+        break;
       case 'crop':
         result = await cropPdfBytes(req.pdfBytes, req.marginsPt);
         break;
@@ -142,7 +153,8 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
           req.pdfBytes,
           req.annotations,
           req.companionPagesBlocks,
-          req.arrows
+          req.arrows,
+          req.companionLineHeight
         );
         break;
       default:

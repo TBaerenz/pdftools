@@ -10,6 +10,7 @@ const BASE_URL = import.meta.env.BASE_URL || '/';
 
 export const WASM_ASSET_URLS = {
   qpdfWasm: `${BASE_URL}wasm/qpdf.wasm`,
+  ghostscriptJs: `${BASE_URL}wasm/gs.js`,
   ghostscriptWasm: `${BASE_URL}wasm/gs.wasm`,
   zetaOfficeLocalBase: `${BASE_URL}wasm/libreoffice/`,
   zetaOfficeThreadJs: `${BASE_URL}wasm/zeta-office-thread.js`,
@@ -132,6 +133,56 @@ export async function decryptPdfWithQpdf(
 
 export type CompressionPreset = 'screen' | 'ebook' | 'printer';
 
+type GsModuleInstance = {
+  callMain: (args: string[]) => number;
+  FS: {
+    writeFile: (path: string, data: Uint8Array) => void;
+    readFile: (path: string) => Uint8Array;
+    unlink: (path: string) => void;
+  };
+};
+
+type GsModuleFactory = (opts?: {
+  locateFile?: (path: string) => string;
+  print?: (text: string) => void;
+  printErr?: (text: string) => void;
+}) => Promise<GsModuleInstance>;
+
+let cachedGsFactory: GsModuleFactory | null = null;
+let loadingGsFactoryPromise: Promise<GsModuleFactory> | null = null;
+
+async function getGhostscriptFactory(): Promise<GsModuleFactory> {
+  if (cachedGsFactory) return cachedGsFactory;
+  if (loadingGsFactoryPromise) return loadingGsFactoryPromise;
+
+  loadingGsFactoryPromise = (async () => {
+    const jsBlobUrl = await ensureWasmCachedAndGetUrl(WASM_ASSET_URLS.ghostscriptJs);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = jsBlobUrl;
+        script.async = true;
+        script.onload = () => resolve();
+        script.onerror = () =>
+          reject(new Error('Ghostscript-Laufzeit (gs.js) konnte nicht geladen werden.'));
+        document.head.appendChild(script);
+      });
+
+      const factory = (window as unknown as { Module?: GsModuleFactory }).Module;
+      if (typeof factory !== 'function') {
+        throw new Error('Ghostscript-Modul konnte nicht initialisiert werden.');
+      }
+      cachedGsFactory = factory;
+      return factory;
+    } finally {
+      URL.revokeObjectURL(jsBlobUrl);
+      loadingGsFactoryPromise = null;
+    }
+  })();
+
+  return loadingGsFactoryPromise;
+}
+
 /**
  * Ghostscript-WASM: Lokale PDF-Komprimierung (Vektortext bleibt scharf, Bilder werden optimiert)
  */
@@ -139,7 +190,7 @@ export async function compressPdfWithGhostscript(
   pdfBytes: Uint8Array,
   preset: CompressionPreset
 ): Promise<Uint8Array> {
-  const { default: createGsModule } = await import('@jspawn/ghostscript-wasm/gs.mjs');
+  const createGsModule = await getGhostscriptFactory();
   const wasmBlobUrl = await ensureWasmCachedAndGetUrl(WASM_ASSET_URLS.ghostscriptWasm);
 
   try {

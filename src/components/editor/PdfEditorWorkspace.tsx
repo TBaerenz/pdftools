@@ -74,11 +74,13 @@ export const PdfEditorWorkspace: React.FC = () => {
 
   const [annotations, setAnnotations] = useState<PdfTextBoxAnnotation[]>([]);
   const [activeAnnotId, setActiveAnnotId] = useState<string | null>(null);
+  const [defaultLineHeight, setDefaultLineHeight] = useState<number>(1.3);
 
   // Split-Screen Begleitdokument (seitenweise passend zu den PDF-Seiten)
   const [splitEnabled, setSplitEnabled] = useState(false);
   const [splitRatio, setSplitRatio] = useState(0.4);
   const [companionPagesHtml, setCompanionPagesHtml] = useState<string[]>([]);
+  const [companionLineHeight, setCompanionLineHeight] = useState<number>(1.45);
   const [arrows, setArrows] = useState<CompanionArrowLink[]>([]);
   const [scrollSyncEnabled, setScrollSyncEnabled] = useState(true);
 
@@ -136,6 +138,8 @@ export const PdfEditorWorkspace: React.FC = () => {
     setAnnotations([]);
     setArrows([]);
     setCompanionPagesHtml(Array(doc.numPages).fill(''));
+    setCompanionLineHeight(1.45);
+    setDefaultLineHeight(1.3);
     setProjectLoadVersion((v) => v + 1);
     setPdfBytes(bytes);
     setPdfFileName(file.name);
@@ -158,11 +162,12 @@ export const PdfEditorWorkspace: React.FC = () => {
         annotations,
         companionHtml: companionPagesHtml.join('\n'),
         companionPagesHtml,
+        companionLineHeight,
         arrows,
       }).catch(() => {});
     }, 900);
     return () => window.clearTimeout(timer);
-  }, [pdfBytes, pdfFileName, projectId, annotations, companionPagesHtml, arrows]);
+  }, [pdfBytes, pdfFileName, projectId, annotations, companionPagesHtml, companionLineHeight, arrows]);
 
   // Dynamische Pfeil-Geometrie via requestAnimationFrame + ResizeObserver + MutationObserver
   const scheduleArrowUpdate = useCallback(() => {
@@ -486,6 +491,7 @@ export const PdfEditorWorkspace: React.FC = () => {
         widthPt: 180,
         text: '',
         fontSize: 13,
+        lineHeight: defaultLineHeight,
         color: '#0f172a',
       },
     ]);
@@ -493,6 +499,9 @@ export const PdfEditorWorkspace: React.FC = () => {
   };
 
   const handleUpdateAnnot = (id: string, patch: Partial<PdfTextBoxAnnotation>) => {
+    if (typeof patch.lineHeight === 'number') {
+      setDefaultLineHeight(patch.lineHeight);
+    }
     setAnnotations((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
   };
 
@@ -530,6 +539,7 @@ export const PdfEditorWorkspace: React.FC = () => {
           annotations,
           companionPagesBlocks,
           arrows,
+          companionLineHeight,
         })) as Uint8Array;
       } else {
         outBytes = (await runPdfWorker({
@@ -570,6 +580,7 @@ export const PdfEditorWorkspace: React.FC = () => {
       annotations,
       companionHtml: companionPagesHtml.join('\n'),
       companionPagesHtml,
+      companionLineHeight,
       arrows,
     });
     setSaveFeedback('Gesichert');
@@ -591,6 +602,9 @@ export const PdfEditorWorkspace: React.FC = () => {
     setProjectId(proj.id);
     setAnnotations(Array.isArray(proj.annotations) ? proj.annotations : []);
     setCompanionPagesHtml(pages);
+    setCompanionLineHeight(
+      typeof proj.companionLineHeight === 'number' ? proj.companionLineHeight : 1.45
+    );
     setArrows(loadedArrows);
     setPdfBytes(bytes);
     setPdfFileName(proj.pdfFileName);
@@ -617,6 +631,7 @@ export const PdfEditorWorkspace: React.FC = () => {
       annotations,
       companionHtml: companionPagesHtml.join('\n'),
       companionPagesHtml,
+      companionLineHeight,
       arrows,
     });
     downloadBlob(blob, `${stripExtension(pdfFileName)}.lokalpdf.json`);
@@ -806,6 +821,8 @@ export const PdfEditorWorkspace: React.FC = () => {
               <CompanionEditorPane
                 pagesHtml={companionPagesHtml}
                 projectLoadVersion={projectLoadVersion}
+                lineHeight={companionLineHeight}
+                onLineHeightChange={setCompanionLineHeight}
                 onPageHtmlChange={handlePageHtmlChange}
                 scrollContainerRef={leftScrollRef}
                 onUserActivity={handleLeftUserActivity}

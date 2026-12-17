@@ -63,6 +63,9 @@ export function serializeProjectToJsonBlob(project: EditorProjectData): Blob {
     annotations: project.annotations,
     companionHtml: project.companionHtml,
     companionPagesHtml: project.companionPagesHtml,
+    ...(typeof project.companionLineHeight === 'number'
+      ? { companionLineHeight: project.companionLineHeight }
+      : {}),
     arrows: project.arrows,
   };
 
@@ -92,6 +95,11 @@ export async function parseProjectFromJsonFile(file: File): Promise<EditorProjec
     companionPagesHtml: Array.isArray(parsed.companionPagesHtml)
       ? parsed.companionPagesHtml.map((x: unknown) => (typeof x === 'string' ? x : ''))
       : undefined,
+    companionLineHeight:
+      typeof parsed.companionLineHeight === 'number' &&
+      Number.isFinite(parsed.companionLineHeight)
+        ? parsed.companionLineHeight
+        : undefined,
     arrows: Array.isArray(parsed.arrows) ? parsed.arrows : [],
   };
 }

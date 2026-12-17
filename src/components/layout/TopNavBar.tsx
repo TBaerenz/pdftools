@@ -15,7 +15,7 @@ import {
 import { TOOL_CATEGORIES_META, TOOLS_CATALOG } from '../../data/toolsCatalog';
 import { usePrivacyEngine } from '../../context/PrivacyEngineContext';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
-import type { ToolDefinition, ToolId } from '../../types/tools';
+import type { ActiveViewId, ToolDefinition, ToolId } from '../../types/tools';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 
 const ENGINE_LABELS = {
@@ -76,7 +76,7 @@ export const TopNavBar: React.FC = () => {
     };
   }, []);
 
-  const selectTool = (id: ToolId) => {
+  const selectTool = (id: ActiveViewId) => {
     setActiveToolId(id);
     setOpenMenu(null);
     setHoveredInfoId(null);
@@ -157,11 +157,17 @@ export const TopNavBar: React.FC = () => {
       className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-sm"
     >
       <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-3 sm:px-6 py-2">
-        {/* Zone 1: Brand Wordmark */}
+        {/* Zone 1: Brand Wordmark -> Startseite (Übersicht aller Tools) */}
         <button
           type="button"
-          onClick={() => selectTool('split')}
-          className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 rounded"
+          onClick={() => selectTool('home')}
+          title="Zur Übersicht aller PDF-Werkzeuge"
+          aria-label="LokalPDF Startseite – Übersicht aller PDF-Werkzeuge"
+          className={`font-display text-lg font-bold tracking-tight whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 rounded-lg px-1.5 py-0.5 transition-colors ${
+            activeToolId === 'home'
+              ? 'text-blue-700 bg-blue-50/70'
+              : 'text-slate-900 hover:text-blue-700 hover:bg-slate-100'
+          }`}
         >
           LokalPDF
         </button>

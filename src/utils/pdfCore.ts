@@ -198,6 +198,24 @@ export async function rotatePdfBytes(
   return await doc.save();
 }
 
+export async function rotatePdfPerPageBytes(
+  pdfBytes: Uint8Array,
+  addedDegreesPerPage: number[]
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(pdfBytes);
+  const total = doc.getPageCount();
+
+  for (let idx = 0; idx < total; idx++) {
+    const rawDelta = addedDegreesPerPage[idx] ?? 0;
+    const normalizedDelta = ((rawDelta % 360) + 360) % 360;
+    if (normalizedDelta === 0) continue;
+    const page = doc.getPage(idx);
+    const currentAngle = page.getRotation().angle;
+    page.setRotation(degrees((currentAngle + normalizedDelta) % 360));
+  }
+  return await doc.save();
+}
+
 export async function cropPdfBytes(
   pdfBytes: Uint8Array,
   marginsPt: { top: number; right: number; bottom: number; left: number }
@@ -408,7 +426,11 @@ export async function exportEditedPdfBytes(
 
     const preparedAnnots = pageAnnots.map((annot) => {
       const lines = wrapTextLines(annot.text, Math.max(40, annot.widthPt), font, annot.fontSize);
-      const lineHeight = annot.fontSize * 1.3;
+      const lineHeightFactor =
+        typeof annot.lineHeight === 'number' && Number.isFinite(annot.lineHeight) && annot.lineHeight > 0
+          ? annot.lineHeight
+          : 1.3;
+      const lineHeight = annot.fontSize * lineHeightFactor;
       const boxHeight = Math.max(lineHeight, lines.length * lineHeight + 6);
 
       if (annot.xPt < minX) minX = annot.xPt - PADDING_PT;
@@ -521,7 +543,8 @@ function layoutCompanionBlocksForWidth(
     bold: Awaited<ReturnType<PDFDocument['embedFont']>>;
     italic: Awaited<ReturnType<PDFDocument['embedFont']>>;
     boldItalic: Awaited<ReturnType<PDFDocument['embedFont']>>;
-  }
+  },
+  bodyLineHeightFactor = 1.45
 ): { lines: LaidOutLine[]; totalContentHeight: number; anchorLineYTop: Map<string, number> } {
   const lines: LaidOutLine[] = [];
   const anchorLineYTop = new Map<string, number>();
@@ -539,7 +562,8 @@ function layoutCompanionBlocksForWidth(
     const isH2 = block.type === 'h2';
     const isList = block.type === 'ul-li' || block.type === 'ol-li';
     const fontSize = isH1 ? 15 : isH2 ? 12.5 : 10.5;
-    const lineHeight = fontSize * 1.45;
+    const factor = isH1 || isH2 ? 1.35 : bodyLineHeightFactor;
+    const lineHeight = fontSize * factor;
     const indent = isList ? 14 : 0;
     const maxLineW = Math.max(80, contentWidth - indent);
 
@@ -657,7 +681,8 @@ export async function exportEditedPdfWithCompanionBytes(
   pdfBytes: Uint8Array,
   annotations: PdfTextBoxAnnotation[],
   companionPagesBlocks: CompanionBlock[][],
-  arrows: CompanionArrowLink[]
+  arrows: CompanionArrowLink[],
+  companionLineHeight?: number
 ): Promise<Uint8Array> {
   const srcDoc = await PDFDocument.load(pdfBytes);
   const outDoc = await PDFDocument.create();
@@ -697,7 +722,11 @@ export async function exportEditedPdfWithCompanionBytes(
 
     const preparedAnnots = pageAnnots.map((annot) => {
       const lines = wrapTextLines(annot.text, Math.max(40, annot.widthPt), regular, annot.fontSize);
-      const lineHeight = annot.fontSize * 1.3;
+      const lineHeightFactor =
+        typeof annot.lineHeight === 'number' && Number.isFinite(annot.lineHeight) && annot.lineHeight > 0
+          ? annot.lineHeight
+          : 1.3;
+      const lineHeight = annot.fontSize * lineHeightFactor;
       const boxHeight = Math.max(lineHeight, lines.length * lineHeight + 6);
 
       if (annot.xPt < minX) minX = annot.xPt - PADDING_PT;
@@ -718,10 +747,17 @@ export async function exportEditedPdfWithCompanionBytes(
 
     // 2) Linke Begleitdokument-Seite komplett layouten
     const pageBlocks = companionPagesBlocks[pageIndex] || [];
+    const compFactor =
+      typeof companionLineHeight === 'number' &&
+      Number.isFinite(companionLineHeight) &&
+      companionLineHeight > 0
+        ? companionLineHeight
+        : 1.45;
     const layout = layoutCompanionBlocksForWidth(
       pageBlocks,
       COMPANION_W - COMPANION_PAD * 2,
-      { regular, bold, italic, boldItalic }
+      { regular, bold, italic, boldItalic },
+      compFactor
     );
     const companionBoxH = Math.max(
       origH,

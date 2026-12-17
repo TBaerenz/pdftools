@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { GripVertical, Minus, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { GripVertical, Minus, MoveVertical, Plus, Trash2 } from 'lucide-react';
 import type { PdfTextBoxAnnotation } from '../../types/tools';
 import { loadPdfDocument, renderPageToCanvas } from '../../utils/pdfJsHelper';
 
@@ -18,6 +18,53 @@ interface PdfEditPageCanvasProps {
 }
 
 const QUICK_COLORS = ['#0f172a', '#1d4ed8', '#dc2626', '#047857', '#7c3aed'];
+
+interface AutoHeightTextareaProps {
+  annot: PdfTextBoxAnnotation;
+  zoom: number;
+  isActive: boolean;
+  onFocus: () => void;
+  onChange: (value: string) => void;
+  onBlur: () => void;
+}
+
+const AutoHeightTextarea: React.FC<AutoHeightTextareaProps> = ({
+  annot,
+  zoom,
+  isActive,
+  onFocus,
+  onChange,
+  onBlur,
+}) => {
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+  const lineHeightFactor = annot.lineHeight ?? 1.3;
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [annot.text, annot.fontSize, lineHeightFactor, annot.widthPt, zoom]);
+
+  return (
+    <textarea
+      ref={ref}
+      autoFocus={isActive}
+      value={annot.text}
+      placeholder="Tippen..."
+      rows={1}
+      onFocus={onFocus}
+      onChange={(e) => onChange(e.target.value)}
+      onBlur={onBlur}
+      style={{
+        fontSize: `${annot.fontSize * zoom}px`,
+        lineHeight: lineHeightFactor,
+        color: annot.color,
+      }}
+      className="w-full resize-none overflow-hidden bg-transparent px-1 py-0.5 font-sans outline-none"
+    />
+  );
+};
 
 export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
   pdfDoc,
@@ -60,6 +107,10 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
   let extraBottomPt = 48;
 
   for (const a of pageAnnots) {
+    const lh = a.lineHeight ?? 1.3;
+    const estLines = Math.max(1, a.text.split('\n').length);
+    const estHeightPt = Math.max(40, estLines * a.fontSize * lh + 16);
+
     if (a.xPt < 0) {
       extraLeftPt = Math.max(extraLeftPt, Math.abs(a.xPt) + 32);
     }
@@ -69,8 +120,8 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
     if (a.xPt + a.widthPt > pageSizePt.widthPt) {
       extraRightPt = Math.max(extraRightPt, a.xPt + a.widthPt - pageSizePt.widthPt + 32);
     }
-    if (a.yPt + 40 > pageSizePt.heightPt) {
-      extraBottomPt = Math.max(extraBottomPt, a.yPt + 48 - pageSizePt.heightPt);
+    if (a.yPt + estHeightPt > pageSizePt.heightPt) {
+      extraBottomPt = Math.max(extraBottomPt, a.yPt + estHeightPt + 8 - pageSizePt.heightPt);
     }
   }
 
@@ -82,10 +133,14 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
 
   for (const a of pageAnnots) {
     if (!a.text.trim() && a.id !== activeAnnotId) continue;
+    const lh = a.lineHeight ?? 1.3;
+    const estLines = Math.max(1, a.text.split('\n').length);
+    const estHeightPt = Math.max(36, estLines * a.fontSize * lh + 12);
+
     whiteLeftPt = Math.min(whiteLeftPt, a.xPt - 16);
     whiteTopPt = Math.min(whiteTopPt, a.yPt - 16);
     whiteRightPt = Math.max(whiteRightPt, a.xPt + a.widthPt + 16);
-    whiteBottomPt = Math.max(whiteBottomPt, a.yPt + 36);
+    whiteBottomPt = Math.max(whiteBottomPt, a.yPt + estHeightPt);
   }
 
   const totalWidthPx = (pageSizePt.widthPt + extraLeftPt + extraRightPt) * zoom;
@@ -247,6 +302,44 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
 
                   <span className="h-3.5 w-px bg-slate-700" />
 
+                  <div
+                    className="flex items-center gap-0.5"
+                    title="Zeilenabstand anpassen (z. B. für Linien auf Arbeitsblättern)"
+                  >
+                    <MoveVertical className="h-3 w-3 text-slate-400 mr-0.5" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = annot.lineHeight ?? 1.3;
+                        onUpdateAnnot(annot.id, {
+                          lineHeight: Math.max(0.8, Number((cur - 0.1).toFixed(1))),
+                        });
+                      }}
+                      className="rounded p-1 hover:bg-slate-800"
+                      title="Zeilenabstand verringern"
+                    >
+                      <Minus className="h-3 w-3" />
+                    </button>
+                    <span className="font-mono tabular-nums text-[11px] px-0.5">
+                      {(annot.lineHeight ?? 1.3).toFixed(1)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = annot.lineHeight ?? 1.3;
+                        onUpdateAnnot(annot.id, {
+                          lineHeight: Math.min(3.0, Number((cur + 0.1).toFixed(1))),
+                        });
+                      }}
+                      className="rounded p-1 hover:bg-slate-800"
+                      title="Zeilenabstand vergrößern"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                  </div>
+
+                  <span className="h-3.5 w-px bg-slate-700" />
+
                   <div className="flex items-center gap-1 px-0.5">
                     {QUICK_COLORS.map((c) => (
                       <button
@@ -282,24 +375,17 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
                 </div>
               )}
 
-              <textarea
-                autoFocus={isActive}
-                value={annot.text}
-                placeholder="Tippen..."
-                rows={Math.max(1, annot.text.split('\n').length)}
+              <AutoHeightTextarea
+                annot={annot}
+                zoom={zoom}
+                isActive={isActive}
                 onFocus={() => onSelectAnnot(annot.id)}
-                onChange={(e) => onUpdateAnnot(annot.id, { text: e.target.value })}
+                onChange={(val) => onUpdateAnnot(annot.id, { text: val })}
                 onBlur={() => {
                   if (!annot.text.trim()) {
                     onDeleteAnnot(annot.id);
                   }
                 }}
-                style={{
-                  fontSize: `${annot.fontSize * zoom}px`,
-                  lineHeight: 1.3,
-                  color: annot.color,
-                }}
-                className="w-full resize-none overflow-hidden bg-transparent px-1 py-0.5 font-sans outline-none"
               />
 
               {/* Rechter Handle zur Breitenanpassung */}

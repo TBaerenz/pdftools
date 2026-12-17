@@ -15,6 +15,8 @@ export type ToolId =
   | 'protect'
   | 'unlock';
 
+export type ActiveViewId = 'home' | ToolId;
+
 export type ToolCategory = 'pinned' | 'pages-size' | 'convert' | 'security';
 
 export type EngineType =
@@ -55,6 +57,7 @@ export interface PdfTextBoxAnnotation {
   widthPt: number;
   text: string;
   fontSize: number;
+  lineHeight?: number;
   color: string;
 }
 
@@ -99,5 +102,6 @@ export interface EditorProjectData {
   annotations: PdfTextBoxAnnotation[];
   companionHtml: string;
   companionPagesHtml?: string[];
+  companionLineHeight?: number;
   arrows: CompanionArrowLink[];
 }
