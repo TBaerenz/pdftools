@@ -1,15 +1,22 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowUpRight,
+  Check,
+  Circle,
   Columns2,
   Download,
   FileText,
   FolderOpen,
   HelpCircle,
+  Highlighter,
   Link2,
   Loader2,
+  Minus,
   Save,
   Sparkles,
+  Square,
   Trash2,
+  Type,
   Upload,
   X,
   ZoomIn,
@@ -20,6 +27,8 @@ import { usePrivacyEngine } from '../../context/PrivacyEngineContext';
 import type {
   CompanionArrowLink,
   EditorProjectData,
+  PdfEditorToolMode,
+  PdfShapeAnnotation,
   PdfTextBoxAnnotation,
 } from '../../types/tools';
 import { ToolHeader } from '../common/ToolHeader';
@@ -51,8 +60,29 @@ interface RenderedArrowCoord {
   y2: number;
   color: string;
   startVisible: boolean;
-  arrowVisible: boolean;
+  targetVisible: boolean;
+  curveVisible: boolean;
 }
+
+interface ArrowClipBounds {
+  leftPaneRight: number;
+  leftPaneTop: number;
+  containerW: number;
+  containerH: number;
+}
+
+const TOOL_BUTTONS: { mode: PdfEditorToolMode; label: string; icon: React.FC<{ className?: string }> }[] = [
+  { mode: 'text', label: 'Text', icon: Type },
+  { mode: 'check', label: 'Haken', icon: Check },
+  { mode: 'cross', label: 'Kreuz', icon: X },
+  { mode: 'rect', label: 'Rechteck', icon: Square },
+  { mode: 'circle', label: 'Kreis', icon: Circle },
+  { mode: 'line', label: 'Linie', icon: Minus },
+  { mode: 'arrow', label: 'Pfeil', icon: ArrowUpRight },
+  { mode: 'highlight', label: 'Marker', icon: Highlighter },
+];
+
+const TOOLBAR_COLORS = ['#dc2626', '#1d4ed8', '#047857', '#0f172a', '#eab308'];
 
 export const PdfEditorWorkspace: React.FC = () => {
   const tool = TOOLS_CATALOG.find((t) => t.id === 'edit')!;
@@ -76,12 +106,21 @@ export const PdfEditorWorkspace: React.FC = () => {
   const [activeAnnotId, setActiveAnnotId] = useState<string | null>(null);
   const [defaultLineHeight, setDefaultLineHeight] = useState<number>(1.3);
 
+  // Markierungen & geometrische Formen auf dem PDF
+  const [shapes, setShapes] = useState<PdfShapeAnnotation[]>([]);
+  const [activeShapeId, setActiveShapeId] = useState<string | null>(null);
+  const [activeToolMode, setActiveToolMode] = useState<PdfEditorToolMode>('text');
+  const [toolColor, setToolColor] = useState<string>('#dc2626');
+  const [toolStrokeWidth] = useState<number>(2);
+
   // Split-Screen Begleitdokument (seitenweise passend zu den PDF-Seiten)
   const [splitEnabled, setSplitEnabled] = useState(false);
   const [splitRatio, setSplitRatio] = useState(0.4);
   const [companionPagesHtml, setCompanionPagesHtml] = useState<string[]>([]);
   const [companionLineHeight, setCompanionLineHeight] = useState<number>(1.45);
+  const [companionWidthPt, setCompanionWidthPt] = useState<number>(320);
   const [arrows, setArrows] = useState<CompanionArrowLink[]>([]);
+  const [selectedArrowId, setSelectedArrowId] = useState<string | null>(null);
   const [scrollSyncEnabled, setScrollSyncEnabled] = useState(true);
 
   // Export-Auswahldialog (mit / ohne Begleitdokument)
@@ -97,6 +136,12 @@ export const PdfEditorWorkspace: React.FC = () => {
 
   // SVG-Overlay Geometrie
   const [renderedArrows, setRenderedArrows] = useState<RenderedArrowCoord[]>([]);
+  const [arrowClipBounds, setArrowClipBounds] = useState<ArrowClipBounds>({
+    leftPaneRight: 0,
+    leftPaneTop: 0,
+    containerW: 0,
+    containerH: 0,
+  });
   const [savedProjectsModal, setSavedProjectsModal] = useState(false);
   const [savedProjects, setSavedProjects] = useState<EditorProjectData[]>([]);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
@@ -136,15 +181,105 @@ export const PdfEditorWorkspace: React.FC = () => {
 
     setProjectId(crypto.randomUUID());
     setAnnotations([]);
+    setActiveAnnotId(null);
+    setShapes([]);
+    setActiveShapeId(null);
+    setActiveToolMode('text');
     setArrows([]);
+    setSelectedArrowId(null);
     setCompanionPagesHtml(Array(doc.numPages).fill(''));
     setCompanionLineHeight(1.45);
+    setCompanionWidthPt(320);
     setDefaultLineHeight(1.3);
     setProjectLoadVersion((v) => v + 1);
     setPdfBytes(bytes);
     setPdfFileName(file.name);
     setPdfDoc(doc);
   };
+
+  // Globaler Abbruch/Abwählen bei Klick außerhalb (inkl. obere Menüleisten) sowie Esc & Entf
+  useEffect(() => {
+    const onPointerDownCapture = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+
+      if (activeAnnotId && !target.closest('[data-pdf-annot-box]')) {
+        setAnnotations((prev) =>
+          prev.filter((a) => !(a.id === activeAnnotId && !a.text.trim()))
+        );
+        setActiveAnnotId(null);
+      }
+
+      if (activeShapeId && !target.closest('[data-pdf-shape-box]')) {
+        setActiveShapeId(null);
+      }
+
+      if (selectedArrowId && !target.closest('[data-pdf-arrow-ui]')) {
+        setSelectedArrowId(null);
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (exportChoiceOpen) {
+          setExportChoiceOpen(false);
+          return;
+        }
+        if (savedProjectsModal) {
+          setSavedProjectsModal(false);
+          return;
+        }
+        if (activeAnnotId) {
+          setAnnotations((prev) =>
+            prev.filter((a) => !(a.id === activeAnnotId && !a.text.trim()))
+          );
+          setActiveAnnotId(null);
+          return;
+        }
+        if (activeShapeId) {
+          setActiveShapeId(null);
+          return;
+        }
+        if (selectedArrowId) {
+          setSelectedArrowId(null);
+          return;
+        }
+        if (activeToolMode !== 'text') {
+          setActiveToolMode('text');
+        }
+        return;
+      }
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && activeShapeId) {
+        const activeEl = document.activeElement as HTMLElement | null;
+        if (
+          activeEl &&
+          (activeEl.tagName === 'INPUT' ||
+            activeEl.tagName === 'TEXTAREA' ||
+            activeEl.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        setShapes((prev) => prev.filter((s) => s.id !== activeShapeId));
+        setActiveShapeId(null);
+      }
+    };
+
+    window.addEventListener('pointerdown', onPointerDownCapture, { capture: true });
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDownCapture, { capture: true });
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [
+    activeAnnotId,
+    activeShapeId,
+    selectedArrowId,
+    activeToolMode,
+    exportChoiceOpen,
+    savedProjectsModal,
+  ]);
 
   // Auto-Save in IndexedDB (debounced)
   useEffect(() => {
@@ -160,14 +295,26 @@ export const PdfEditorWorkspace: React.FC = () => {
         pdfFileName,
         pdfBytes: copy.buffer,
         annotations,
+        shapes,
         companionHtml: companionPagesHtml.join('\n'),
         companionPagesHtml,
         companionLineHeight,
+        companionWidthPt,
         arrows,
       }).catch(() => {});
     }, 900);
     return () => window.clearTimeout(timer);
-  }, [pdfBytes, pdfFileName, projectId, annotations, companionPagesHtml, companionLineHeight, arrows]);
+  }, [
+    pdfBytes,
+    pdfFileName,
+    projectId,
+    annotations,
+    shapes,
+    companionPagesHtml,
+    companionLineHeight,
+    companionWidthPt,
+    arrows,
+  ]);
 
   // Dynamische Pfeil-Geometrie via requestAnimationFrame + ResizeObserver + MutationObserver
   const scheduleArrowUpdate = useCallback(() => {
@@ -184,6 +331,13 @@ export const PdfEditorWorkspace: React.FC = () => {
       const containerRect = container.getBoundingClientRect();
       const leftRect = leftPane.getBoundingClientRect();
       const rightRect = rightPane.getBoundingClientRect();
+
+      setArrowClipBounds({
+        leftPaneRight: Math.max(0, leftRect.right - containerRect.left),
+        leftPaneTop: Math.max(0, leftRect.top - containerRect.top),
+        containerW: containerRect.width,
+        containerH: containerRect.height,
+      });
 
       const next: RenderedArrowCoord[] = [];
 
@@ -220,17 +374,27 @@ export const PdfEditorWorkspace: React.FC = () => {
           }
         }
 
+        const x1 = startClientX - containerRect.left;
+        const y1 = startClientY - containerRect.top;
+        const x2 = targetClientX - containerRect.left;
+        const y2 = targetClientY - containerRect.top;
+        const curveVisible =
+          startVisible ||
+          targetVisible ||
+          (Math.max(y1, y2) >= -30 && Math.min(y1, y2) <= containerRect.height + 30);
+
         next.push({
           id: link.id,
           targetPageIndex: link.target.pageIndex,
           targetYPercent: link.target.yPercent,
-          x1: startClientX - containerRect.left,
-          y1: startClientY - containerRect.top,
-          x2: targetClientX - containerRect.left,
-          y2: targetClientY - containerRect.top,
+          x1,
+          y1,
+          x2,
+          y2,
           color: link.color,
           startVisible,
-          arrowVisible: startVisible && targetVisible,
+          targetVisible,
+          curveVisible,
         });
       }
 
@@ -269,6 +433,7 @@ export const PdfEditorWorkspace: React.FC = () => {
     scheduleArrowUpdate,
     zoom,
     annotations,
+    shapes,
     splitRatio,
     companionPagesHtml,
     pdfDoc,
@@ -460,6 +625,86 @@ export const PdfEditorWorkspace: React.FC = () => {
     []
   );
 
+  // Bestehenden Pfeil-Endpunkt per Drag im PDF verschieben (oder bei kurzem Klick auswählen)
+  const startArrowEndpointMove = (e: React.PointerEvent, arrowId: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let moved = false;
+
+    const findTargetFromPoint = (clientX: number, clientY: number) => {
+      // 1. Direkter Treffer (inkl. Randtoleranz)
+      for (const [pageIndex, pageEl] of pageOriginRefs.current.entries()) {
+        const rect = pageEl.getBoundingClientRect();
+        if (
+          clientX >= rect.left - 35 &&
+          clientX <= rect.right + 35 &&
+          clientY >= rect.top - 25 &&
+          clientY <= rect.bottom + 25
+        ) {
+          return {
+            pageIndex,
+            xPercent: Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width))),
+            yPercent: Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height))),
+          };
+        }
+      }
+      // 2. Fallback: Nächstgelegene Seite vertikal
+      let bestPageIdx: number | null = null;
+      let bestDist = Infinity;
+      let bestTarget: { pageIndex: number; xPercent: number; yPercent: number } | null = null;
+      pageOriginRefs.current.forEach((pageEl, pageIndex) => {
+        const rect = pageEl.getBoundingClientRect();
+        const dy = clientY < rect.top ? rect.top - clientY : clientY > rect.bottom ? clientY - rect.bottom : 0;
+        if (dy < bestDist) {
+          bestDist = dy;
+          bestPageIdx = pageIndex;
+          bestTarget = {
+            pageIndex,
+            xPercent: Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width))),
+            yPercent: Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height))),
+          };
+        }
+      });
+      return bestPageIdx !== null ? bestTarget : null;
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) > 3) {
+        moved = true;
+      }
+      if (!moved) return;
+      const nextTarget = findTargetFromPoint(ev.clientX, ev.clientY);
+      if (!nextTarget) return;
+      setArrows((prev) =>
+        prev.map((a) => (a.id === arrowId ? { ...a, target: nextTarget } : a))
+      );
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (!moved) {
+        setSelectedArrowId((prev) => (prev === arrowId ? null : arrowId));
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const handleDeleteArrow = (arrowId: string) => {
+    const targetArrow = arrows.find((a) => a.id === arrowId);
+    setArrows((prev) => prev.filter((a) => a.id !== arrowId));
+    if (targetArrow) {
+      editorApiRef.current?.removeAnchorMarkById(targetArrow.anchorId);
+    }
+    if (selectedArrowId === arrowId) {
+      setSelectedArrowId(null);
+    }
+  };
+
   // Split-Screen Trennbalken ziehen
   const startDividerResize = (e: React.PointerEvent) => {
     e.preventDefault();
@@ -510,6 +755,36 @@ export const PdfEditorWorkspace: React.FC = () => {
     if (activeAnnotId === id) setActiveAnnotId(null);
   };
 
+  const handleAddShape = (shape: PdfShapeAnnotation) => {
+    setShapes((prev) => [...prev, shape]);
+    setActiveShapeId(shape.id);
+  };
+
+  const handleUpdateShape = (id: string, patch: Partial<PdfShapeAnnotation>) => {
+    setShapes((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+  };
+
+  const handleDeleteShape = (id: string) => {
+    setShapes((prev) => prev.filter((s) => s.id !== id));
+    if (activeShapeId === id) setActiveShapeId(null);
+  };
+
+  const handleSelectToolMode = (mode: PdfEditorToolMode) => {
+    setActiveToolMode(mode);
+    if (mode !== 'text') {
+      setActiveAnnotId(null);
+      if (mode === 'highlight' && (toolColor === '#dc2626' || toolColor === '#0f172a')) {
+        setToolColor('#eab308');
+      } else if (mode === 'check' && toolColor === '#eab308') {
+        setToolColor('#047857');
+      } else if (mode !== 'highlight' && toolColor === '#eab308') {
+        setToolColor('#dc2626');
+      }
+    } else {
+      setActiveShapeId(null);
+    }
+  };
+
   const handlePageHtmlChange = useCallback((pageIndex: number, html: string) => {
     setCompanionPagesHtml((prev) => {
       const next = [...prev];
@@ -540,12 +815,15 @@ export const PdfEditorWorkspace: React.FC = () => {
           companionPagesBlocks,
           arrows,
           companionLineHeight,
+          shapes,
+          companionWidthPt,
         })) as Uint8Array;
       } else {
         outBytes = (await runPdfWorker({
           action: 'export-edited',
           pdfBytes,
           annotations,
+          shapes,
         })) as Uint8Array;
       }
 
@@ -578,9 +856,11 @@ export const PdfEditorWorkspace: React.FC = () => {
       pdfFileName,
       pdfBytes: copy.buffer,
       annotations,
+      shapes,
       companionHtml: companionPagesHtml.join('\n'),
       companionPagesHtml,
       companionLineHeight,
+      companionWidthPt,
       arrows,
     });
     setSaveFeedback('Gesichert');
@@ -601,11 +881,19 @@ export const PdfEditorWorkspace: React.FC = () => {
 
     setProjectId(proj.id);
     setAnnotations(Array.isArray(proj.annotations) ? proj.annotations : []);
+    setActiveAnnotId(null);
+    setShapes(Array.isArray(proj.shapes) ? proj.shapes : []);
+    setActiveShapeId(null);
+    setActiveToolMode('text');
     setCompanionPagesHtml(pages);
     setCompanionLineHeight(
       typeof proj.companionLineHeight === 'number' ? proj.companionLineHeight : 1.45
     );
+    setCompanionWidthPt(
+      typeof proj.companionWidthPt === 'number' ? proj.companionWidthPt : 320
+    );
     setArrows(loadedArrows);
+    setSelectedArrowId(null);
     setPdfBytes(bytes);
     setPdfFileName(proj.pdfFileName);
     setPdfDoc(doc);
@@ -629,9 +917,11 @@ export const PdfEditorWorkspace: React.FC = () => {
       pdfFileName,
       pdfBytes: copy.buffer,
       annotations,
+      shapes,
       companionHtml: companionPagesHtml.join('\n'),
       companionPagesHtml,
       companionLineHeight,
+      companionWidthPt,
       arrows,
     });
     downloadBlob(blob, `${stripExtension(pdfFileName)}.lokalpdf.json`);
@@ -766,6 +1056,59 @@ export const PdfEditorWorkspace: React.FC = () => {
               <ZoomIn className="h-3.5 w-3.5" />
             </button>
           </div>
+
+          <span className="h-4 w-px bg-slate-200 mx-0.5" aria-hidden="true" />
+
+          {/* Zeichen- & Markierungswerkzeuge */}
+          <div className="flex flex-wrap items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+            {TOOL_BUTTONS.map(({ mode, label, icon: Icon }) => {
+              const active = activeToolMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => handleSelectToolMode(mode)}
+                  title={label}
+                  aria-pressed={active}
+                  className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors ${
+                    active
+                      ? 'bg-blue-700 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-white hover:text-slate-900'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span className="hidden 2xl:inline">{label}</span>
+                </button>
+              );
+            })}
+
+            {activeToolMode !== 'text' && (
+              <>
+                <span className="h-4 w-px bg-slate-200 mx-0.5" aria-hidden="true" />
+                <div className="flex items-center gap-1 px-1">
+                  {TOOLBAR_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setToolColor(c)}
+                      className={`h-3.5 w-3.5 rounded-full border ${
+                        toolColor === c ? 'border-slate-900 ring-1 ring-slate-900 scale-110' : 'border-slate-300'
+                      }`}
+                      style={{ backgroundColor: c }}
+                      title={`Werkzeugfarbe ${c}`}
+                    />
+                  ))}
+                  <input
+                    type="color"
+                    value={toolColor}
+                    onChange={(e) => setToolColor(e.target.value)}
+                    className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                    title="Eigene Farbe wählen"
+                  />
+                </div>
+              </>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -868,12 +1211,21 @@ export const PdfEditorWorkspace: React.FC = () => {
               pdfDoc={pdfDoc}
               pageIndex={idx}
               zoom={zoom}
+              activeToolMode={activeToolMode}
+              toolColor={toolColor}
+              toolStrokeWidth={toolStrokeWidth}
               annotations={annotations}
               activeAnnotId={activeAnnotId}
               onSelectAnnot={setActiveAnnotId}
               onAddAnnotAt={handleAddAnnotAt}
               onUpdateAnnot={handleUpdateAnnot}
               onDeleteAnnot={handleDeleteAnnot}
+              shapes={shapes}
+              activeShapeId={activeShapeId}
+              onSelectShape={setActiveShapeId}
+              onAddShape={handleAddShape}
+              onUpdateShape={handleUpdateShape}
+              onDeleteShape={handleDeleteShape}
               onPageRendered={scheduleArrowUpdate}
               pageContainerRef={(el) => {
                 if (el) pageOriginRefs.current.set(idx, el);
@@ -900,70 +1252,142 @@ export const PdfEditorWorkspace: React.FC = () => {
               >
                 <path d="M 0 1 L 7 4 L 0 7 z" fill="#1d4ed8" />
               </marker>
+              <clipPath id="lokalpdf-arrow-clip">
+                {/* Rechter PDF-Bereich + Trennbalken über gesamte Höhe */}
+                <rect
+                  x={Math.max(0, arrowClipBounds.leftPaneRight - 2)}
+                  y={0}
+                  width={Math.max(0, arrowClipBounds.containerW - arrowClipBounds.leftPaneRight + 4)}
+                  height={Math.max(0, arrowClipBounds.containerH)}
+                />
+                {/* Linker Begleitdokument-Scrollbereich unterhalb der Formatierungsleiste */}
+                <rect
+                  x={0}
+                  y={arrowClipBounds.leftPaneTop}
+                  width={Math.max(0, arrowClipBounds.leftPaneRight)}
+                  height={Math.max(0, arrowClipBounds.containerH - arrowClipBounds.leftPaneTop)}
+                />
+              </clipPath>
             </defs>
 
             {renderedArrows.map((arrow) => {
-              if (!arrow.startVisible) return null;
               const dx = Math.max(40, Math.abs(arrow.x2 - arrow.x1) * 0.45);
               const d = `M ${arrow.x1} ${arrow.y1} C ${arrow.x1 + dx} ${arrow.y1}, ${
                 arrow.x2 - dx
               } ${arrow.y2}, ${arrow.x2} ${arrow.y2}`;
+              const isSelected = selectedArrowId === arrow.id;
 
               return (
-                <g key={arrow.id}>
-                  {/* Kleiner blauer Startpunkt bleibt IMMER sichtbar, auch wenn der Pfeil ausgeblendet ist */}
-                  <g
-                    className="pointer-events-auto cursor-pointer"
-                    onClick={() =>
-                      handleScrollToArrowTarget(arrow.targetPageIndex, arrow.targetYPercent)
-                    }
-                  >
-                    <circle
-                      cx={arrow.x1}
-                      cy={arrow.y1}
-                      r={4.5}
-                      fill={arrow.color}
-                      stroke="#ffffff"
-                      strokeWidth={1.5}
-                    />
-                    <title>
-                      {arrow.arrowVisible
-                        ? `Verbindung zu Seite ${arrow.targetPageIndex + 1}`
-                        : `Ziel auf PDF-Seite ${arrow.targetPageIndex + 1} anzeigen`}
-                    </title>
-                  </g>
-
-                  {arrow.arrowVisible && (
-                    <>
+                <g key={arrow.id} className="group/arrow">
+                  {/* Sichtbare Kurve & Pfeilspitze bleiben beim Wegscrollen sauber im Viewport sichtbar */}
+                  {arrow.curveVisible && (
+                    <g clipPath="url(#lokalpdf-arrow-clip)">
                       <path
                         d={d}
                         fill="none"
                         stroke={arrow.color}
-                        strokeWidth={2}
+                        strokeWidth={isSelected ? 2.6 : 2}
                         markerEnd="url(#lokalpdf-arrowhead)"
-                        opacity={0.85}
+                        opacity={isSelected ? 1 : 0.85}
                       />
+                    </g>
+                  )}
+
+                  {/* Kleiner blauer Startpunkt links (sichtbar solange Zeile im Viewport) */}
+                  {arrow.startVisible && (
+                    <g data-pdf-arrow-ui>
                       <g
                         className="pointer-events-auto cursor-pointer"
-                        onClick={() => {
-                          const targetArrow = arrows.find((a) => a.id === arrow.id);
-                          setArrows((prev) => prev.filter((a) => a.id !== arrow.id));
-                          if (targetArrow) {
-                            editorApiRef.current?.removeAnchorMarkById(targetArrow.anchorId);
-                          }
-                        }}
+                        onClick={() =>
+                          handleScrollToArrowTarget(arrow.targetPageIndex, arrow.targetYPercent)
+                        }
+                      >
+                        <circle
+                          cx={arrow.x1}
+                          cy={arrow.y1}
+                          r={4.5}
+                          fill={arrow.color}
+                          stroke="#ffffff"
+                          strokeWidth={1.5}
+                        />
+                        <title>
+                          Ziel auf PDF-Seite {arrow.targetPageIndex + 1} anzeigen
+                        </title>
+                      </g>
+
+                      {!arrow.targetVisible && (
+                        <g
+                          className="pointer-events-auto cursor-pointer opacity-0 group-hover/arrow:opacity-100 transition-opacity"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            handleDeleteArrow(arrow.id);
+                          }}
+                        >
+                          <circle
+                            cx={arrow.x1 - 12}
+                            cy={arrow.y1 - 10}
+                            r={7}
+                            fill="#dc2626"
+                            stroke="#ffffff"
+                            strokeWidth={1.5}
+                          />
+                          <path
+                            d={`M ${arrow.x1 - 14.5} ${arrow.y1 - 12.5} L ${arrow.x1 - 9.5} ${arrow.y1 - 7.5} M ${arrow.x1 - 9.5} ${arrow.y1 - 12.5} L ${arrow.x1 - 14.5} ${arrow.y1 - 7.5}`}
+                            stroke="#ffffff"
+                            strokeWidth={1.5}
+                            strokeLinecap="round"
+                          />
+                          <title>Verbindungspfeil entfernen</title>
+                        </g>
+                      )}
+                    </g>
+                  )}
+
+                  {/* Ziel-Anfasser im PDF: per Drag verschiebbar + eigener Löschen-Button */}
+                  {arrow.targetVisible && (
+                    <g data-pdf-arrow-ui>
+                      <g
+                        className="pointer-events-auto cursor-move"
+                        onPointerDown={(ev) => startArrowEndpointMove(ev, arrow.id)}
                       >
                         <circle
                           cx={arrow.x2}
                           cy={arrow.y2}
-                          r={7}
+                          r={isSelected ? 8 : 7}
                           fill="#ffffff"
                           stroke={arrow.color}
+                          strokeWidth={isSelected ? 2.2 : 1.6}
+                        />
+                        <circle cx={arrow.x2} cy={arrow.y2} r={2.2} fill={arrow.color} />
+                        <title>Pfeilspitze ziehen zum Verschieben · Klicken für Löschen</title>
+                      </g>
+
+                      <g
+                        className={`pointer-events-auto cursor-pointer transition-opacity ${
+                          isSelected ? 'opacity-100' : 'opacity-0 group-hover/arrow:opacity-100'
+                        }`}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          handleDeleteArrow(arrow.id);
+                        }}
+                      >
+                        <circle
+                          cx={arrow.x2 + 12}
+                          cy={arrow.y2 - 12}
+                          r={7.5}
+                          fill="#dc2626"
+                          stroke="#ffffff"
                           strokeWidth={1.5}
+                        />
+                        <path
+                          d={`M ${arrow.x2 + 9.5} ${arrow.y2 - 14.5} L ${arrow.x2 + 14.5} ${arrow.y2 - 9.5} M ${arrow.x2 + 14.5} ${arrow.y2 - 14.5} L ${arrow.x2 + 9.5} ${arrow.y2 - 9.5}`}
+                          stroke="#ffffff"
+                          strokeWidth={1.6}
+                          strokeLinecap="round"
                         />
                         <title>Verbindungspfeil entfernen</title>
                       </g>
-                    </>
+                    </g>
                   )}
                 </g>
               );
@@ -1019,7 +1443,53 @@ export const PdfEditorWorkspace: React.FC = () => {
               </button>
             </div>
 
-            <div className="space-y-2.5">
+            <div className="space-y-3">
+              {/* Breite des Begleitdokuments in der exportierten PDF */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="companion-width-range"
+                    className="text-xs font-semibold text-slate-800"
+                  >
+                    Breite des Begleitdokuments im Export
+                  </label>
+                  <span className="font-mono tabular-nums text-xs font-medium text-blue-700">
+                    {companionWidthPt} pt ({(companionWidthPt * 0.035278).toFixed(1)} cm)
+                  </span>
+                </div>
+                <input
+                  id="companion-width-range"
+                  type="range"
+                  min={180}
+                  max={600}
+                  step={10}
+                  value={companionWidthPt}
+                  onChange={(e) => setCompanionWidthPt(Number(e.target.value))}
+                  className="w-full accent-blue-700 cursor-pointer"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { label: 'Schmal', value: 220 },
+                    { label: 'Standard', value: 320 },
+                    { label: 'Breit', value: 420 },
+                    { label: 'Sehr breit', value: 520 },
+                  ].map((preset) => (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      onClick={() => setCompanionWidthPt(preset.value)}
+                      className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        companionWidthPt === preset.value
+                          ? 'border-blue-600 bg-blue-700 text-white'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {preset.label} ({preset.value} pt)
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <button
                 type="button"
                 onClick={() => executePdfExport(true)}
@@ -1046,8 +1516,8 @@ export const PdfEditorWorkspace: React.FC = () => {
                   <span>Ohne Begleitdokument (nur PDF + Randnotizen)</span>
                 </div>
                 <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                  Exportiert ausschließlich die PDF-Seiten inklusive deiner Klick-Textfelder und
-                  automatischer Seitenverbreiterung.
+                  Exportiert ausschließlich die PDF-Seiten inklusive deiner Klick-Textfelder,
+                  Markierungen und automatischer Seitenverbreiterung.
                 </p>
               </button>
             </div>

@@ -14,6 +14,7 @@ import {
 import type {
   CompanionArrowLink,
   CompanionBlock,
+  PdfShapeAnnotation,
   PdfTextBoxAnnotation,
 } from '../types/tools';
 
@@ -90,15 +91,18 @@ export type PdfWorkerRequest =
       action: 'export-edited';
       pdfBytes: Uint8Array;
       annotations: PdfTextBoxAnnotation[];
+      shapes?: PdfShapeAnnotation[];
     }
   | {
       id: string;
       action: 'export-edited-with-companion';
       pdfBytes: Uint8Array;
       annotations: PdfTextBoxAnnotation[];
+      shapes?: PdfShapeAnnotation[];
       companionPagesBlocks: CompanionBlock[][];
       arrows: CompanionArrowLink[];
       companionLineHeight?: number;
+      companionWidthPt?: number;
     };
 
 export type PdfWorkerResponse =
@@ -146,7 +150,7 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
         result = await signPdfBytes(req.pdfBytes, req.signaturePngBytes, req.placement);
         break;
       case 'export-edited':
-        result = await exportEditedPdfBytes(req.pdfBytes, req.annotations);
+        result = await exportEditedPdfBytes(req.pdfBytes, req.annotations, req.shapes);
         break;
       case 'export-edited-with-companion':
         result = await exportEditedPdfWithCompanionBytes(
@@ -154,7 +158,9 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
           req.annotations,
           req.companionPagesBlocks,
           req.arrows,
-          req.companionLineHeight
+          req.companionLineHeight,
+          req.shapes,
+          req.companionWidthPt
         );
         break;
       default:

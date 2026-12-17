@@ -61,10 +61,16 @@ export function serializeProjectToJsonBlob(project: EditorProjectData): Blob {
     pdfFileName: project.pdfFileName,
     pdfBase64: base64Pdf,
     annotations: project.annotations,
+    ...(Array.isArray(project.shapes) && project.shapes.length > 0
+      ? { shapes: project.shapes }
+      : {}),
     companionHtml: project.companionHtml,
     companionPagesHtml: project.companionPagesHtml,
     ...(typeof project.companionLineHeight === 'number'
       ? { companionLineHeight: project.companionLineHeight }
+      : {}),
+    ...(typeof project.companionWidthPt === 'number'
+      ? { companionWidthPt: project.companionWidthPt }
       : {}),
     arrows: project.arrows,
   };
@@ -91,6 +97,7 @@ export async function parseProjectFromJsonFile(file: File): Promise<EditorProjec
     pdfFileName: parsed.pdfFileName || 'Dokument.pdf',
     pdfBytes: bytes.buffer,
     annotations: Array.isArray(parsed.annotations) ? parsed.annotations : [],
+    shapes: Array.isArray(parsed.shapes) ? parsed.shapes : undefined,
     companionHtml: typeof parsed.companionHtml === 'string' ? parsed.companionHtml : '',
     companionPagesHtml: Array.isArray(parsed.companionPagesHtml)
       ? parsed.companionPagesHtml.map((x: unknown) => (typeof x === 'string' ? x : ''))
@@ -99,6 +106,10 @@ export async function parseProjectFromJsonFile(file: File): Promise<EditorProjec
       typeof parsed.companionLineHeight === 'number' &&
       Number.isFinite(parsed.companionLineHeight)
         ? parsed.companionLineHeight
+        : undefined,
+    companionWidthPt:
+      typeof parsed.companionWidthPt === 'number' && Number.isFinite(parsed.companionWidthPt)
+        ? parsed.companionWidthPt
         : undefined,
     arrows: Array.isArray(parsed.arrows) ? parsed.arrows : [],
   };

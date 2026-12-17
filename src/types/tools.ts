@@ -61,6 +61,30 @@ export interface PdfTextBoxAnnotation {
   color: string;
 }
 
+export type PdfShapeKind =
+  | 'check'
+  | 'cross'
+  | 'rect'
+  | 'circle'
+  | 'line'
+  | 'arrow'
+  | 'highlight';
+
+export type PdfEditorToolMode = 'text' | PdfShapeKind;
+
+export interface PdfShapeAnnotation {
+  id: string;
+  pageIndex: number;
+  kind: PdfShapeKind;
+  /** Koordinaten in PDF-Punkten (Top-Left relativ zur Ursprungsseite) */
+  x1Pt: number;
+  y1Pt: number;
+  x2Pt: number;
+  y2Pt: number;
+  color: string;
+  strokeWidth?: number;
+}
+
 export interface PdfArrowTarget {
   pageIndex: number;
   /** Prozentual innerhalb der erweiterten oder ursprünglichen Seitenbox (0..1) */
@@ -89,6 +113,7 @@ export interface CompanionInlineRun {
 export interface CompanionBlock {
   type: 'h1' | 'h2' | 'p' | 'ul-li' | 'ol-li';
   indexInList?: number;
+  indentLevel?: number;
   runs: CompanionInlineRun[];
 }
 
@@ -100,8 +125,10 @@ export interface EditorProjectData {
   pdfFileName: string;
   pdfBytes: ArrayBuffer;
   annotations: PdfTextBoxAnnotation[];
+  shapes?: PdfShapeAnnotation[];
   companionHtml: string;
   companionPagesHtml?: string[];
   companionLineHeight?: number;
+  companionWidthPt?: number;
   arrows: CompanionArrowLink[];
 }

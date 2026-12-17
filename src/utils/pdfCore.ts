@@ -1,7 +1,8 @@
-import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
+import { LineCapStyle, PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import type {
   CompanionArrowLink,
   CompanionBlock,
+  PdfShapeAnnotation,
   PdfTextBoxAnnotation,
 } from '../types/tools';
 
@@ -400,9 +401,149 @@ function wrapTextLines(
  * `embedPage()` mit positivem X/Y-Offset gezeichnet und anschließend alle Textfelder
  * exakt positioniert – so entstehen niemals abgeschnittene negative Koordinaten.
  */
+function drawShapeAnnotations(
+  targetPage: ReturnType<PDFDocument['addPage']>,
+  shapes: PdfShapeAnnotation[],
+  originX: number,
+  pdfTopY: number,
+  extraTop: number
+) {
+  const toPdfX = (xPt: number) => originX + xPt;
+  const toPdfY = (yPt: number) => pdfTopY - (yPt + extraTop);
+
+  for (const shape of shapes) {
+    const color = hexToRgbColor(shape.color);
+    const sw = Math.max(0.75, shape.strokeWidth ?? 2);
+    const minX = Math.min(shape.x1Pt, shape.x2Pt);
+    const maxX = Math.max(shape.x1Pt, shape.x2Pt);
+    const minY = Math.min(shape.y1Pt, shape.y2Pt);
+    const maxY = Math.max(shape.y1Pt, shape.y2Pt);
+    const w = Math.max(4, maxX - minX);
+    const h = Math.max(4, maxY - minY);
+
+    switch (shape.kind) {
+      case 'rect':
+        targetPage.drawRectangle({
+          x: toPdfX(minX),
+          y: toPdfY(maxY),
+          width: w,
+          height: h,
+          borderColor: color,
+          borderWidth: sw,
+        });
+        break;
+      case 'highlight':
+        targetPage.drawRectangle({
+          x: toPdfX(minX),
+          y: toPdfY(maxY),
+          width: w,
+          height: h,
+          color,
+          opacity: 0.32,
+        });
+        break;
+      case 'circle':
+        targetPage.drawEllipse({
+          x: toPdfX((minX + maxX) / 2),
+          y: toPdfY((minY + maxY) / 2),
+          xScale: w / 2,
+          yScale: h / 2,
+          borderColor: color,
+          borderWidth: sw,
+        });
+        break;
+      case 'check': {
+        const p1 = { x: toPdfX(minX + 0.16 * w), y: toPdfY(minY + 0.54 * h) };
+        const p2 = { x: toPdfX(minX + 0.42 * w), y: toPdfY(minY + 0.82 * h) };
+        const p3 = { x: toPdfX(minX + 0.86 * w), y: toPdfY(minY + 0.18 * h) };
+        targetPage.drawLine({
+          start: p1,
+          end: p2,
+          thickness: sw,
+          color,
+          lineCap: LineCapStyle.Round,
+        });
+        targetPage.drawLine({
+          start: p2,
+          end: p3,
+          thickness: sw,
+          color,
+          lineCap: LineCapStyle.Round,
+        });
+        break;
+      }
+      case 'cross': {
+        const padX = 0.15 * w;
+        const padY = 0.15 * h;
+        targetPage.drawLine({
+          start: { x: toPdfX(minX + padX), y: toPdfY(minY + padY) },
+          end: { x: toPdfX(maxX - padX), y: toPdfY(maxY - padY) },
+          thickness: sw,
+          color,
+          lineCap: LineCapStyle.Round,
+        });
+        targetPage.drawLine({
+          start: { x: toPdfX(minX + padX), y: toPdfY(maxY - padY) },
+          end: { x: toPdfX(maxX - padX), y: toPdfY(minY + padY) },
+          thickness: sw,
+          color,
+          lineCap: LineCapStyle.Round,
+        });
+        break;
+      }
+      case 'line':
+        targetPage.drawLine({
+          start: { x: toPdfX(shape.x1Pt), y: toPdfY(shape.y1Pt) },
+          end: { x: toPdfX(shape.x2Pt), y: toPdfY(shape.y2Pt) },
+          thickness: sw,
+          color,
+          lineCap: LineCapStyle.Round,
+        });
+        break;
+      case 'arrow': {
+        const sx1 = toPdfX(shape.x1Pt);
+        const sy1 = toPdfY(shape.y1Pt);
+        const sx2 = toPdfX(shape.x2Pt);
+        const sy2 = toPdfY(shape.y2Pt);
+        targetPage.drawLine({
+          start: { x: sx1, y: sy1 },
+          end: { x: sx2, y: sy2 },
+          thickness: sw,
+          color,
+          lineCap: LineCapStyle.Round,
+        });
+        const angle = Math.atan2(sy2 - sy1, sx2 - sx1);
+        const headLen = Math.max(7, sw * 3.2);
+        targetPage.drawLine({
+          start: { x: sx2, y: sy2 },
+          end: {
+            x: sx2 - headLen * Math.cos(angle - Math.PI / 6),
+            y: sy2 - headLen * Math.sin(angle - Math.PI / 6),
+          },
+          thickness: sw,
+          color,
+          lineCap: LineCapStyle.Round,
+        });
+        targetPage.drawLine({
+          start: { x: sx2, y: sy2 },
+          end: {
+            x: sx2 - headLen * Math.cos(angle + Math.PI / 6),
+            y: sy2 - headLen * Math.sin(angle + Math.PI / 6),
+          },
+          thickness: sw,
+          color,
+          lineCap: LineCapStyle.Round,
+        });
+        break;
+      }
+    }
+  }
+}
+
 export async function exportEditedPdfBytes(
   pdfBytes: Uint8Array,
-  annotations: PdfTextBoxAnnotation[]
+  annotations: PdfTextBoxAnnotation[],
+  shapes: PdfShapeAnnotation[] = []
 ): Promise<Uint8Array> {
   const srcDoc = await PDFDocument.load(pdfBytes);
   const outDoc = await PDFDocument.create();
@@ -417,6 +558,7 @@ export async function exportEditedPdfBytes(
     const pageAnnots = annotations.filter(
       (a) => a.pageIndex === pageIndex && a.text.trim().length > 0
     );
+    const pageShapes = shapes.filter((s) => s.pageIndex === pageIndex);
 
     // Bounding-Box in Top-Left-Koordinaten berechnen
     let minX = 0;
@@ -440,6 +582,17 @@ export async function exportEditedPdfBytes(
 
       return { annot, lines, lineHeight };
     });
+
+    for (const shape of pageShapes) {
+      const sMinX = Math.min(shape.x1Pt, shape.x2Pt);
+      const sMaxX = Math.max(shape.x1Pt, shape.x2Pt);
+      const sMinY = Math.min(shape.y1Pt, shape.y2Pt);
+      const sMaxY = Math.max(shape.y1Pt, shape.y2Pt);
+      if (sMinX < minX) minX = sMinX - PADDING_PT;
+      if (sMinY < minYTop) minYTop = sMinY - PADDING_PT;
+      if (sMaxX > maxX) maxX = sMaxX + PADDING_PT;
+      if (sMaxY > maxYBottom) maxYBottom = sMaxY + PADDING_PT;
+    }
 
     const extraLeft = minX < 0 ? Math.abs(minX) : 0;
     const extraTop = minYTop < 0 ? Math.abs(minYTop) : 0;
@@ -489,6 +642,9 @@ export async function exportEditedPdfBytes(
     }
 
     const targetHeight = targetPage.getHeight();
+
+    // Formen & Markierungen einzeichnen
+    drawShapeAnnotations(targetPage, pageShapes, extraLeft, targetHeight, extraTop);
 
     // Textfelder exakt einzeichnen
     for (const { annot, lines, lineHeight } of preparedAnnots) {
@@ -564,8 +720,9 @@ function layoutCompanionBlocksForWidth(
     const fontSize = isH1 ? 15 : isH2 ? 12.5 : 10.5;
     const factor = isH1 || isH2 ? 1.35 : bodyLineHeightFactor;
     const lineHeight = fontSize * factor;
-    const indent = isList ? 14 : 0;
-    const maxLineW = Math.max(80, contentWidth - indent);
+    const level = Math.max(0, block.indentLevel ?? 0);
+    const baseIndent = level * 14;
+    const wrapIndent = baseIndent + (isList ? 14 : 0);
 
     // Block in Wort-Tokens zerlegen
     const rawTokens: {
@@ -606,7 +763,7 @@ function layoutCompanionBlocksForWidth(
     }
 
     let currentLineTokens: LaidOutToken[] = [];
-    let currentX = isList ? 0 : 0;
+    let currentX = baseIndent;
 
     const flushLine = () => {
       const yTop = cursorY;
@@ -623,7 +780,7 @@ function layoutCompanionBlocksForWidth(
       }
       cursorY += lineHeight;
       currentLineTokens = [];
-      currentX = isList ? indent : 0;
+      currentX = wrapIndent;
     };
 
     for (const tok of rawTokens) {
@@ -635,7 +792,7 @@ function layoutCompanionBlocksForWidth(
       const w = f.widthOfTextAtSize(tok.text, fontSize);
       const isWhitespace = /^\s+$/.test(tok.text);
 
-      if (!isWhitespace && currentX + w > maxLineW && currentLineTokens.length > 0) {
+      if (!isWhitespace && currentX + w > contentWidth && currentLineTokens.length > 0) {
         flushLine();
       }
       if (isWhitespace && currentLineTokens.length === 0) {
@@ -644,7 +801,7 @@ function layoutCompanionBlocksForWidth(
 
       currentLineTokens.push({
         text: tok.text,
-        xOffset: currentX + (isList && currentX === 0 ? 0 : indent > 0 && currentX === indent ? 0 : 0),
+        xOffset: currentX,
         width: w,
         fontSize,
         bold: tok.bold,
@@ -682,7 +839,9 @@ export async function exportEditedPdfWithCompanionBytes(
   annotations: PdfTextBoxAnnotation[],
   companionPagesBlocks: CompanionBlock[][],
   arrows: CompanionArrowLink[],
-  companionLineHeight?: number
+  companionLineHeight?: number,
+  shapes: PdfShapeAnnotation[] = [],
+  companionWidthPt?: number
 ): Promise<Uint8Array> {
   const srcDoc = await PDFDocument.load(pdfBytes);
   const outDoc = await PDFDocument.create();
@@ -702,7 +861,10 @@ export async function exportEditedPdfWithCompanionBytes(
   const pageCount = srcDoc.getPageCount();
   const PADDING_PT = 24;
   const OUTER_MARGIN = 24;
-  const COMPANION_W = 320;
+  const COMPANION_W =
+    typeof companionWidthPt === 'number' && Number.isFinite(companionWidthPt)
+      ? Math.max(160, Math.min(800, companionWidthPt))
+      : 320;
   const COMPANION_PAD = 18;
   const COMPANION_HEADER_H = 26;
   const GUTTER_GAP = 48;
@@ -713,8 +875,9 @@ export async function exportEditedPdfWithCompanionBytes(
     const pageAnnots = annotations.filter(
       (a) => a.pageIndex === pageIndex && a.text.trim().length > 0
     );
+    const pageShapes = shapes.filter((s) => s.pageIndex === pageIndex);
 
-    // 1) Rechte PDF-Block-Bounding-Box (inkl. Randnotizen)
+    // 1) Rechte PDF-Block-Bounding-Box (inkl. Randnotizen & Formen)
     let minX = 0;
     let minYTop = 0;
     let maxX = origW;
@@ -736,6 +899,17 @@ export async function exportEditedPdfWithCompanionBytes(
 
       return { annot, lines, lineHeight };
     });
+
+    for (const shape of pageShapes) {
+      const sMinX = Math.min(shape.x1Pt, shape.x2Pt);
+      const sMaxX = Math.max(shape.x1Pt, shape.x2Pt);
+      const sMinY = Math.min(shape.y1Pt, shape.y2Pt);
+      const sMaxY = Math.max(shape.y1Pt, shape.y2Pt);
+      if (sMinX < minX) minX = sMinX - PADDING_PT;
+      if (sMinY < minYTop) minYTop = sMinY - PADDING_PT;
+      if (sMaxX > maxX) maxX = sMaxX + PADDING_PT;
+      if (sMaxY > maxYBottom) maxYBottom = sMaxY + PADDING_PT;
+    }
 
     const extraLeft = minX < 0 ? Math.abs(minX) : 0;
     const extraTop = minYTop < 0 ? Math.abs(minYTop) : 0;
@@ -890,6 +1064,9 @@ export async function exportEditedPdfWithCompanionBytes(
         borderWidth: 0.5,
       });
     }
+
+    // Formen & Markierungen im rechten Block einzeichnen
+    drawShapeAnnotations(targetPage, pageShapes, originX, pdfBlockTopY, extraTop);
 
     // Klick-Textfelder im rechten Block einzeichnen
     for (const { annot, lines, lineHeight } of preparedAnnots) {

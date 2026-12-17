@@ -243,4 +243,124 @@ describe('pdfCore Algorithmen', () => {
     // Seite 2 hat nur 1 kurzen Absatz -> Standardhöhe
     expect(page2.height).toBeGreaterThanOrEqual(842);
   });
+
+  it('exportiert geometrische Formen, Markierungen (Haken, Kreuz, Linie, Pfeil, Marker) und erweitert Ränder', async () => {
+    const pdf = await makeTestPdf(1);
+    const exported = await exportEditedPdfBytes(
+      pdf,
+      [],
+      [
+        {
+          id: 's1',
+          pageIndex: 0,
+          kind: 'check',
+          x1Pt: 40,
+          y1Pt: 40,
+          x2Pt: 60,
+          y2Pt: 60,
+          color: '#047857',
+          strokeWidth: 2,
+        },
+        {
+          id: 's2',
+          pageIndex: 0,
+          kind: 'cross',
+          x1Pt: 80,
+          y1Pt: 40,
+          x2Pt: 100,
+          y2Pt: 60,
+          color: '#dc2626',
+        },
+        {
+          id: 's3',
+          pageIndex: 0,
+          kind: 'rect',
+          x1Pt: 120,
+          y1Pt: 40,
+          x2Pt: 220,
+          y2Pt: 90,
+          color: '#1d4ed8',
+        },
+        {
+          id: 's4',
+          pageIndex: 0,
+          kind: 'circle',
+          x1Pt: 240,
+          y1Pt: 40,
+          x2Pt: 310,
+          y2Pt: 110,
+          color: '#7c3aed',
+        },
+        {
+          id: 's5',
+          pageIndex: 0,
+          kind: 'line',
+          x1Pt: 40,
+          y1Pt: 140,
+          x2Pt: 200,
+          y2Pt: 140,
+          color: '#0f172a',
+        },
+        {
+          id: 's6',
+          pageIndex: 0,
+          kind: 'arrow',
+          x1Pt: 40,
+          y1Pt: 180,
+          x2Pt: 220,
+          y2Pt: 220,
+          color: '#dc2626',
+        },
+        {
+          id: 's7',
+          pageIndex: 0,
+          kind: 'highlight',
+          x1Pt: -40,
+          y1Pt: 250,
+          x2Pt: 650,
+          y2Pt: 270,
+          color: '#eab308',
+        },
+      ]
+    );
+
+    const loaded = await PDFDocument.load(exported);
+    const size = loaded.getPage(0).getSize();
+    // Markierung reicht von x=-40 bis x=650 -> Seite muss verbreitert worden sein
+    expect(size.width).toBeGreaterThan(690);
+    expect(size.height).toBeGreaterThanOrEqual(842);
+  });
+
+  it('berücksichtigt eingerückte Listen (indentLevel) und benutzerdefinierte Begleitdokument-Breite (companionWidthPt)', async () => {
+    const pdf = await makeTestPdf(1);
+    const blocks: CompanionBlock[] = [
+      { type: 'ul-li', runs: [{ text: 'Oberpunkt 1' }] },
+      { type: 'ul-li', indentLevel: 1, runs: [{ text: 'Eingerückter Unterpunkt A' }] },
+      { type: 'ol-li', indexInList: 1, indentLevel: 2, runs: [{ text: 'Tiefer nummerierter Punkt' }] },
+    ];
+
+    const narrowBytes = await exportEditedPdfWithCompanionBytes(
+      pdf,
+      [],
+      [blocks],
+      [],
+      1.45,
+      [],
+      220
+    );
+    const wideBytes = await exportEditedPdfWithCompanionBytes(
+      pdf,
+      [],
+      [blocks],
+      [],
+      1.45,
+      [],
+      500
+    );
+
+    const narrowWidth = (await PDFDocument.load(narrowBytes)).getPage(0).getSize().width;
+    const wideWidth = (await PDFDocument.load(wideBytes)).getPage(0).getSize().width;
+    expect(wideWidth - narrowWidth).toBeCloseTo(280, 1);
+  });
 });
+

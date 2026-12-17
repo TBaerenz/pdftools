@@ -67,14 +67,17 @@ type WorkerPayload =
       action: 'export-edited';
       pdfBytes: Uint8Array;
       annotations: import('../types/tools').PdfTextBoxAnnotation[];
+      shapes?: import('../types/tools').PdfShapeAnnotation[];
     }
   | {
       action: 'export-edited-with-companion';
       pdfBytes: Uint8Array;
       annotations: import('../types/tools').PdfTextBoxAnnotation[];
+      shapes?: import('../types/tools').PdfShapeAnnotation[];
       companionPagesBlocks: import('../types/tools').CompanionBlock[][];
       arrows: import('../types/tools').CompanionArrowLink[];
       companionLineHeight?: number;
+      companionWidthPt?: number;
     };
 
 export function runPdfWorker(

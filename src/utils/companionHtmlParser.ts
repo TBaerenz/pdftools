@@ -65,6 +65,12 @@ function collectInlineRuns(
 
   const runs: CompanionInlineRun[] = [];
   for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === 1) {
+      const childTag = (child as HTMLElement).tagName.toLowerCase();
+      if (childTag === 'ul' || childTag === 'ol') {
+        continue;
+      }
+    }
     runs.push(...collectInlineRuns(child, next));
   }
   return runs;
@@ -85,6 +91,29 @@ export function parseCompanionHtmlToBlocks(html: string): CompanionBlock[] {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const blocks: CompanionBlock[] = [];
 
+  const processList = (listEl: Element, kind: 'ul-li' | 'ol-li', depth: number) => {
+    let itemNum = 0;
+    for (const child of Array.from(listEl.children)) {
+      if (child.tagName.toLowerCase() !== 'li') continue;
+      itemNum += 1;
+      const runs = collectInlineRuns(child, {});
+      blocks.push({
+        type: kind,
+        indexInList: kind === 'ol-li' ? itemNum : undefined,
+        indentLevel: depth > 0 ? depth : undefined,
+        runs,
+      });
+      for (const nested of Array.from(child.children)) {
+        const nTag = nested.tagName.toLowerCase();
+        if (nTag === 'ul') {
+          processList(nested, 'ul-li', depth + 1);
+        } else if (nTag === 'ol') {
+          processList(nested, 'ol-li', depth + 1);
+        }
+      }
+    }
+  };
+
   const processNode = (el: Element) => {
     const tag = el.tagName.toLowerCase();
     if (tag === 'h1') {
@@ -92,21 +121,9 @@ export function parseCompanionHtmlToBlocks(html: string): CompanionBlock[] {
     } else if (tag === 'h2') {
       blocks.push({ type: 'h2', runs: collectInlineRuns(el, { bold: true }) });
     } else if (tag === 'ul') {
-      Array.from(el.children).forEach((li) => {
-        if (li.tagName.toLowerCase() === 'li') {
-          blocks.push({ type: 'ul-li', runs: collectInlineRuns(li, {}) });
-        }
-      });
+      processList(el, 'ul-li', 0);
     } else if (tag === 'ol') {
-      Array.from(el.children).forEach((li, idx) => {
-        if (li.tagName.toLowerCase() === 'li') {
-          blocks.push({
-            type: 'ol-li',
-            indexInList: idx + 1,
-            runs: collectInlineRuns(li, {}),
-          });
-        }
-      });
+      processList(el, 'ol-li', 0);
     } else if (tag === 'p' || tag === 'div' || tag === 'blockquote') {
       blocks.push({ type: 'p', runs: collectInlineRuns(el, {}) });
     } else {

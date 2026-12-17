@@ -66,6 +66,15 @@ const CompanionPageCard: React.FC<CompanionPageCardProps> = ({
       : `Notizen zu Seite ${pageIndex + 1}...`;
 
   const editorRef = useRef<Editor | null>(null);
+  const selectionTimerRef = useRef<number | null>(null);
+  const lastTypedAtRef = useRef<number>(0);
+
+  const clearSelectionTimer = useCallback(() => {
+    if (selectionTimerRef.current !== null) {
+      window.clearTimeout(selectionTimerRef.current);
+      selectionTimerRef.current = null;
+    }
+  }, []);
 
   const editor = useEditor({
     extensions: [
@@ -87,12 +96,42 @@ const CompanionPageCard: React.FC<CompanionPageCardProps> = ({
         class: 'tiptap-editor min-h-[160px] px-4 py-3 text-sm text-slate-800',
       },
       handleDOMEvents: {
-        keydown: () => {
+        keydown: (_view, event) => {
           onUserActivity();
+          if (event.key === 'Tab') {
+            const ed = editorRef.current;
+            if (ed && (ed.isActive('bulletList') || ed.isActive('orderedList'))) {
+              event.preventDefault();
+              if (event.shiftKey) {
+                ed.chain().focus().liftListItem('listItem').run();
+              } else {
+                ed.chain().focus().sinkListItem('listItem').run();
+              }
+              return true;
+            }
+            event.preventDefault();
+            return true;
+          }
+          if (
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            (event.key.length === 1 ||
+              event.key === 'Backspace' ||
+              event.key === 'Delete' ||
+              event.key === 'Enter')
+          ) {
+            lastTypedAtRef.current = Date.now();
+            clearSelectionTimer();
+            onSelectionHandleChange(null);
+          }
           return false;
         },
         input: () => {
           onUserActivity();
+          lastTypedAtRef.current = Date.now();
+          clearSelectionTimer();
+          onSelectionHandleChange(null);
           return false;
         },
         mousedown: (view, event) => {
@@ -144,10 +183,16 @@ const CompanionPageCard: React.FC<CompanionPageCardProps> = ({
       onFocusEditor(ed);
     },
     onUpdate: ({ editor: ed }) => {
+      lastTypedAtRef.current = Date.now();
+      clearSelectionTimer();
+      onSelectionHandleChange(null);
       onHtmlChange(pageIndex, ed.isEmpty ? '' : ed.getHTML());
     },
     onSelectionUpdate: ({ editor: ed }) => {
       onFocusEditor(ed);
+      clearSelectionTimer();
+      onSelectionHandleChange(null);
+
       const wrapper = scrollWrapperRef.current;
       if (!wrapper) return;
 
@@ -169,44 +214,54 @@ const CompanionPageCard: React.FC<CompanionPageCardProps> = ({
 
       const selectedText = ed.state.doc.textBetween(selFrom, selTo, ' ').trim();
       if (!selectedText) {
-        onSelectionHandleChange(null);
         return;
       }
 
-      try {
-        const coords = ed.view.coordsAtPos(selTo);
-        const wrapperRect = wrapper.getBoundingClientRect();
-        const top = Math.max(4, coords.top - wrapperRect.top + wrapper.scrollTop - 30);
-        const left = Math.min(wrapperRect.width - 135, Math.max(8, coords.left - wrapperRect.left));
+      const recentlyTyped = Date.now() - lastTypedAtRef.current < 1000;
+      const delayMs = recentlyTyped || from === to ? 700 : 250;
 
-        onSelectionHandleChange({
-          top,
-          left,
-          triggerDrag: (e: React.PointerEvent) => {
-            e.preventDefault();
-            e.stopPropagation();
-            const anchorId = `anc_${crypto.randomUUID().slice(0, 8)}`;
-            onStartArrowDrag({
-              anchorId,
-              anchorText: selectedText,
-              startClientX: e.clientX,
-              startClientY: e.clientY,
-              applyAnchorMark: () => {
-                const markType = ed.state.schema.marks.anchorMark;
-                if (!markType) return;
-                const tr = ed.state.tr
-                  .setSelection(TextSelection.create(ed.state.doc, selFrom, selTo))
-                  .addMark(selFrom, selTo, markType.create({ anchorId }));
-                ed.view.dispatch(tr);
-                onHtmlChange(pageIndex, ed.getHTML());
-                onSelectionHandleChange(null);
-              },
-            });
-          },
-        });
-      } catch {
-        onSelectionHandleChange(null);
-      }
+      selectionTimerRef.current = window.setTimeout(() => {
+        if (ed.isDestroyed || !ed.isFocused) return;
+        const curWrapper = scrollWrapperRef.current;
+        if (!curWrapper) return;
+        try {
+          const coords = ed.view.coordsAtPos(selTo);
+          const wrapperRect = curWrapper.getBoundingClientRect();
+          const top = Math.max(4, coords.top - wrapperRect.top + curWrapper.scrollTop - 30);
+          const left = Math.min(
+            wrapperRect.width - 135,
+            Math.max(8, coords.left - wrapperRect.left)
+          );
+
+          onSelectionHandleChange({
+            top,
+            left,
+            triggerDrag: (e: React.PointerEvent) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const anchorId = `anc_${crypto.randomUUID().slice(0, 8)}`;
+              onStartArrowDrag({
+                anchorId,
+                anchorText: selectedText,
+                startClientX: e.clientX,
+                startClientY: e.clientY,
+                applyAnchorMark: () => {
+                  const markType = ed.state.schema.marks.anchorMark;
+                  if (!markType) return;
+                  const tr = ed.state.tr
+                    .setSelection(TextSelection.create(ed.state.doc, selFrom, selTo))
+                    .addMark(selFrom, selTo, markType.create({ anchorId }));
+                  ed.view.dispatch(tr);
+                  onHtmlChange(pageIndex, ed.getHTML());
+                  onSelectionHandleChange(null);
+                },
+              });
+            },
+          });
+        } catch {
+          onSelectionHandleChange(null);
+        }
+      }, delayMs);
     },
   });
 
@@ -214,10 +269,11 @@ const CompanionPageCard: React.FC<CompanionPageCardProps> = ({
     editorRef.current = editor || null;
     registerEditor(pageIndex, editor || null);
     return () => {
+      clearSelectionTimer();
       editorRef.current = null;
       registerEditor(pageIndex, null);
     };
-  }, [editor, pageIndex, registerEditor]);
+  }, [editor, pageIndex, registerEditor, clearSelectionTimer]);
 
   // Bei Projekt-Laden (JSON / IndexedDB) HTML sauber neu einspielen
   const lastAppliedVersionRef = useRef<number>(projectLoadVersion);
