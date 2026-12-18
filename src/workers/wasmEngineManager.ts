@@ -1,10 +1,10 @@
 import { WASM_CACHE_NAME } from '../context/PrivacyEngineContext';
 
 /**
- * Externe / On-Demand WASM-Asset-Pfade:
+ * Lokale On-Demand WASM-Asset-Pfade (ohne Verbindungen zu externen Servern):
  * 1. QPDF-WASM: `/wasm/qpdf.wasm` (aus @neslinesli93/qpdf-wasm in public/wasm/)
  * 2. Ghostscript-WASM: `/wasm/gs.wasm` (aus @jspawn/ghostscript-wasm in public/wasm/)
- * 3. LibreOffice-WASM (ZetaJS): `/wasm/libreoffice/` (lokal) oder ZetaOffice CDN (`https://cdn.zetaoffice.net/zetaoffice_latest/`)
+ * 3. LibreOffice-WASM (ZetaJS): `/wasm/libreoffice/` (ausschließlich lokal gehostet)
  */
 const BASE_URL = import.meta.env.BASE_URL || '/';
 
@@ -14,7 +14,7 @@ export const WASM_ASSET_URLS = {
   ghostscriptWasm: `${BASE_URL}wasm/gs.wasm`,
   zetaOfficeLocalBase: `${BASE_URL}wasm/libreoffice/`,
   zetaOfficeThreadJs: `${BASE_URL}wasm/zeta-office-thread.js`,
-  zetaOfficeCdnBase: 'https://cdn.zetaoffice.net/zetaoffice_latest/',
+  zetaHelperJs: `${BASE_URL}wasm/zetaHelper.js`,
 } as const;
 
 /**
@@ -225,10 +225,8 @@ export async function compressPdfWithGhostscript(
 
 /**
  * ZetaJS (LibreOffice-WASM) Konvertierung: Word/ODT & Excel/ODS -> PDF
- * Hinweis zur Einbindung externer WASM-Assets:
- * - Benötigt SharedArrayBuffer (COOP: same-origin, COEP: require-corp).
- * - Lädt ZetaHelperMain aus dem Paket `zetajs` sowie das LibreOffice-WASM-Bundle
- *   entweder aus `/wasm/libreoffice/soffice.js` (Self-Hosted) oder vom offiziellen ZetaOffice CDN.
+ * Lädt ausschließlich lokal gehostete WASM-Assets aus `/wasm/libreoffice/` (keine externen Server-Verbindungen).
+ * Benötigt SharedArrayBuffer (COOP: same-origin, COEP: require-corp).
  */
 export async function convertOfficeToPdfWithZetaJs(
   fileBytes: Uint8Array,
@@ -243,38 +241,38 @@ export async function convertOfficeToPdfWithZetaJs(
 
   onStatus?.('Prüfe lokale LibreOffice-WASM-Dateien...');
 
-  let useLocalBase = false;
+  const sofficeJsUrl = `${WASM_ASSET_URLS.zetaOfficeLocalBase}soffice.js`;
+  let hasLocalOfficeBundle = false;
   try {
-    const headLocal = await fetch(`${WASM_ASSET_URLS.zetaOfficeLocalBase}soffice.js`, {
-      method: 'HEAD',
-    });
-    useLocalBase = headLocal.ok;
+    const headLocal = await fetch(sofficeJsUrl, { method: 'HEAD' });
+    hasLocalOfficeBundle = headLocal.ok;
   } catch {
-    useLocalBase = false;
+    hasLocalOfficeBundle = false;
   }
 
-  const baseUrl = useLocalBase
-    ? WASM_ASSET_URLS.zetaOfficeLocalBase
-    : WASM_ASSET_URLS.zetaOfficeCdnBase;
+  if (!hasLocalOfficeBundle) {
+    throw new Error(
+      'Die lokalen LibreOffice-WASM-Dateien (/wasm/libreoffice/soffice.js) sind auf diesem Server nicht hinterlegt. Zum Schutz vor Verbindungen zu externen Servern ist das Nachladen über externe CDNs deaktiviert.'
+    );
+  }
 
-  onStatus?.('Lade LibreOffice-WASM-Engine (beim Erststart ~90 MB, danach lokal gecacht)...');
+  onStatus?.('Lade lokale LibreOffice-WASM-Engine (danach im Browser-Cache gesichert)...');
   const cache = typeof caches !== 'undefined' ? await caches.open(WASM_CACHE_NAME) : null;
-  const sofficeJsUrl = `${baseUrl}soffice.js`;
 
   try {
     if (cache) {
       const cached = await cache.match(sofficeJsUrl);
       if (!cached) {
-        const res = await fetch(sofficeJsUrl, { mode: 'cors' });
+        const res = await fetch(sofficeJsUrl);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         await cache.put(sofficeJsUrl, res.clone());
       }
     }
   } catch (err) {
     throw new Error(
-      `LibreOffice-WASM konnte nicht geladen werden (${
-        err instanceof Error ? err.message : 'Netzwerk/Offline'
-      }). Lege für den Offline-Erstbetrieb die ZetaOffice-WASM-Dateien unter public/wasm/libreoffice/ ab oder lade die Engine einmalig online vor.`
+      `Lokales LibreOffice-WASM konnte nicht geladen werden (${
+        err instanceof Error ? err.message : 'Dateifehler'
+      }).`
     );
   }
 
@@ -287,7 +285,7 @@ export async function convertOfficeToPdfWithZetaJs(
     document.body.appendChild(qtCanvas);
   }
 
-  const zetaModule = (await import('zetajs/zetaHelper.js')) as {
+  const zetaModule = (await import(/* @vite-ignore */ WASM_ASSET_URLS.zetaHelperJs)) as {
     ZetaHelperMain: new (
       threadJs: string,
       options: { threadJsType?: 'classic' | 'module'; wasmPkg?: string; blockPageScroll?: boolean }
@@ -312,7 +310,7 @@ export async function convertOfficeToPdfWithZetaJs(
     try {
       const zHM = new zetaModule.ZetaHelperMain(WASM_ASSET_URLS.zetaOfficeThreadJs, {
         threadJsType: 'module',
-        wasmPkg: useLocalBase ? `url:${WASM_ASSET_URLS.zetaOfficeLocalBase}` : 'free',
+        wasmPkg: `url:${WASM_ASSET_URLS.zetaOfficeLocalBase}`,
         blockPageScroll: false,
       });
 

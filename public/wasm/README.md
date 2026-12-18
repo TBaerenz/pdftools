@@ -10,7 +10,7 @@ Dieses Verzeichnis enthält (oder lädt on-demand) die kompilierten WebAssembly-
    Quelle: `@jspawn/ghostscript-wasm`  
    Eingesetzt für: **PDF komprimieren** (Neuberechnung eingebetteter Bilder bei Erhalt scharfer Vektortexte).
 
-3. **LibreOffice-WASM via ZetaJS (`/wasm/libreoffice/` oder ZetaOffice CDN)**  
-   Quelle: `zetajs` + ZetaOffice WASM-Build (`soffice.wasm`, `soffice.data`, `soffice.js`)  
+3. **LibreOffice-WASM via ZetaJS (`/wasm/libreoffice/`)**  
+   Quelle: `zetajs` + lokal gehosteter LibreOffice-WASM-Build (`soffice.wasm`, `soffice.data`, `soffice.js`)  
    Eingesetzt für: **Word / ODT zu PDF** und **Excel / ODS zu PDF**.  
-   *Hinweis:* Benötigt `SharedArrayBuffer` (COOP/COEP-Header). Falls keine lokalen `soffice.*`-Dateien hinterlegt sind, versucht die App (mit vorherigem Nutzerhinweis) das offizielle ZetaOffice-CDN zu laden und lokal im Browser-Cache (`Cache API`) für die Offline-Nutzung zu sichern.
+   *Hinweis:* Benötigt `SharedArrayBuffer` (COOP/COEP-Header) und läuft ohne Verbindungen zu externen CDNs rein aus den lokal hinterlegten Dateien in `public/wasm/libreoffice/`.

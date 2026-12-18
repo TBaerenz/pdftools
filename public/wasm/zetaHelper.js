@@ -112,8 +112,8 @@ export class ZetaHelperMain {
     }
 }
 ZetaHelperMain.wasmUrls = {
-    free: 'https://cdn.zetaoffice.net/zetaoffice_latest/',
-    business: 'https://business-cdn.zetaoffice.net/zetaoffice_latest/',
+    free: './wasm/libreoffice/',
+    business: './wasm/libreoffice/',
 };
 /**
  * Initializes zetajs in the office thread (web worker).

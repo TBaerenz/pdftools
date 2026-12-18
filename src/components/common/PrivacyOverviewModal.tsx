@@ -55,7 +55,7 @@ export const PrivacyOverviewModal: React.FC = () => {
           <p>
             Herkömmliche PDF-Webseiten laden deine Zeugnisse, Verträge oder Hausarbeiten auf fremde Server.
             Diese Anwendung arbeitet nach dem <LongHoverTooltip termKey="clientSide">Client-Side</LongHoverTooltip>-Prinzip:
-            Dein Browser lädt lediglich das Werkzeug-Programm herunter – danach findet jede Berechnung im{' '}
+            Dein Browser lädt ausschließlich die selbst gehosteten App-Dateien (inklusive lokal gebündelter Schriftarten – ohne Google Fonts oder externe CDNs) herunter. Danach findet jede Berechnung im{' '}
             <LongHoverTooltip termKey="webWorker">Web Worker</LongHoverTooltip> direkt auf deinem Gerät statt.
           </p>
 

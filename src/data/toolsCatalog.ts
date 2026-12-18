@@ -176,7 +176,7 @@ export const TOOLS_CATALOG: ToolDefinition[] = [
       howItWorks:
         'Über ZetaJS wird eine kompilierte LibreOffice-Engine lokal im Browser-Cache bereitgestellt und über SharedArrayBuffer im Worker ausgeführt. So werden .docx- und .odt-Dateien mit höchster Layouttreue exportiert.',
       honestNote:
-        'Hinweis zum Erststart: LibreOffice-WASM ist ein vollständiges Office-Paket (~90 MB) und benötigt SharedArrayBuffer (COOP/COEP-Header). Nach dem ersten Download läuft es komplett offline aus dem Browser-Cache.',
+        'Hinweis zum Erststart: LibreOffice-WASM wird ausschließlich von diesem lokalen Server (/wasm/libreoffice/) geladen (ohne externe CDNs) und benötigt SharedArrayBuffer (COOP/COEP-Header). Danach läuft es komplett offline aus dem Browser-Cache.',
       glossaryTerms: ['wasm', 'sharedArrayBuffer', 'coopCoep', 'browserCache'],
     },
   },
