@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   ArrowRight,
+  BookOpenText,
   Crop,
   ExternalLink,
   FileImage,
@@ -26,6 +27,7 @@ const TOOL_ICONS: Record<ToolId, React.ComponentType<{ className?: string }>> = 
   split: Scissors,
   merge: Layers,
   edit: PenLine,
+  notes: BookOpenText,
   compress: Minimize2,
   rotate: RotateCw,
   crop: Crop,

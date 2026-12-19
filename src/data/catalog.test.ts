@@ -3,15 +3,15 @@ import { TOOLS_CATALOG, TOOL_CATEGORIES_META } from './toolsCatalog';
 import { GLOSSARY } from './glossary';
 
 describe('Werkzeugkatalog & Glossar', () => {
-  it('enthält exakt alle 15 spezifizierten Werkzeuge', () => {
-    expect(TOOLS_CATALOG).toHaveLength(15);
+  it('enthält exakt alle 16 spezifizierten Werkzeuge', () => {
+    expect(TOOLS_CATALOG).toHaveLength(16);
     const ids = new Set(TOOLS_CATALOG.map((t) => t.id));
-    expect(ids.size).toBe(15);
+    expect(ids.size).toBe(16);
   });
 
-  it('heftet genau 3 Werkzeuge direkt an (Teilen, Zusammenfügen, Bearbeiten)', () => {
+  it('heftet exakt 4 Werkzeuge direkt an (Teilen, Zusammenfügen, Bearbeiten, PDF Notes)', () => {
     const pinned = TOOLS_CATALOG.filter((t) => t.pinned).map((t) => t.id);
-    expect(pinned).toEqual(['split', 'merge', 'edit']);
+    expect(pinned).toEqual(['split', 'merge', 'edit', 'notes']);
   });
 
   it('ordnet die restlichen 12 Werkzeuge sauber in die 3 Kategorien ein', () => {

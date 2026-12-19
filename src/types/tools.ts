@@ -2,6 +2,7 @@ export type ToolId =
   | 'split'
   | 'merge'
   | 'edit'
+  | 'notes'
   | 'compress'
   | 'rotate'
   | 'crop'
@@ -64,8 +65,13 @@ export interface PdfTextBoxAnnotation {
 export type PdfShapeKind =
   | 'check'
   | 'cross'
+  | 'question'
+  | 'exclamation'
+  | 'star'
   | 'rect'
   | 'circle'
+  | 'triangle'
+  | 'diamond'
   | 'line'
   | 'arrow'
   | 'highlight';
@@ -83,6 +89,7 @@ export interface PdfShapeAnnotation {
   y2Pt: number;
   color: string;
   strokeWidth?: number;
+  filled?: boolean;
 }
 
 export interface PdfArrowTarget {
@@ -132,3 +139,83 @@ export interface EditorProjectData {
   companionWidthPt?: number;
   arrows: CompanionArrowLink[];
 }
+
+/* ============================================================================
+ * PDF Notes – Eigenständige Typen für wissenschaftliches Lesen & Exzerpieren
+ * (vollständig getrennt & abwärtskompatibel zu EditorProjectData)
+ * ==========================================================================*/
+
+export type PdfNotesSemanticColorId = 'yellow' | 'blue' | 'green' | 'red' | 'purple';
+
+export type PdfNotesMode = 'document' | 'page-sync';
+
+export type PdfNotesReaderTheme = 'light' | 'sepia' | 'dark';
+
+export type PdfNotesSidebarTab = 'outline' | 'annotations' | 'search';
+
+export interface PdfNotesRect {
+  /** Normierte Seitenkoordinaten (0..1) relativ zur unskalierten PDF-Seite */
+  xPercent: number;
+  yPercent: number;
+  widthPercent: number;
+  heightPercent: number;
+}
+
+export interface PdfNotesHighlight {
+  id: string;
+  pageIndex: number; // 0-basiert
+  rects: PdfNotesRect[];
+  text: string;
+  colorId: PdfNotesSemanticColorId;
+  comment?: string;
+  tags: string[];
+  linkedNoteIds: string[];
+  createdAt: number;
+}
+
+export interface PdfNotesSnapshot {
+  id: string;
+  pageIndex: number; // 0-basiert
+  rect: PdfNotesRect;
+  imageDataUrl: string;
+  caption?: string;
+  tags: string[];
+  createdAt: number;
+}
+
+export interface PdfNotesOutlineItem {
+  id: string;
+  title: string;
+  pageIndex: number; // 0-basiert, -1 falls nicht auflösbar
+  level: number;
+  children: PdfNotesOutlineItem[];
+}
+
+export interface PdfNotesMetadata {
+  title: string;
+  authors: string;
+  year: string;
+  doiOrSource: string;
+  publisherOrJournal?: string;
+}
+
+export interface PdfNotesProjectData {
+  version: 1;
+  projectKind: 'pdf-notes';
+  id: string;
+  name: string;
+  updatedAt: number;
+  pdfFileName: string;
+  pdfBytes: ArrayBuffer;
+  metadata: PdfNotesMetadata;
+  notesMode: PdfNotesMode;
+  readerTheme: PdfNotesReaderTheme;
+  documentHtml: string;
+  pageNotesHtml: string[];
+  highlights: PdfNotesHighlight[];
+  snapshots: PdfNotesSnapshot[];
+  arrows: CompanionArrowLink[];
+  customColorLabels?: Partial<Record<PdfNotesSemanticColorId, string>>;
+  lastPageIndex?: number;
+}
+

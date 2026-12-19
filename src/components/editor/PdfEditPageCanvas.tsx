@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { GripVertical, Minus, MoveVertical, Plus, Trash2 } from 'lucide-react';
+import { Copy, GripVertical, Minus, MoveVertical, PaintBucket, Plus, Trash2 } from 'lucide-react';
 import type {
   PdfEditorToolMode,
   PdfShapeAnnotation,
@@ -15,6 +15,7 @@ interface PdfEditPageCanvasProps {
   activeToolMode: PdfEditorToolMode;
   toolColor: string;
   toolStrokeWidth: number;
+  toolFilled?: boolean;
   annotations: PdfTextBoxAnnotation[];
   activeAnnotId: string | null;
   onSelectAnnot: (id: string | null) => void;
@@ -27,6 +28,7 @@ interface PdfEditPageCanvasProps {
   onAddShape: (shape: PdfShapeAnnotation) => void;
   onUpdateShape: (id: string, patch: Partial<PdfShapeAnnotation>) => void;
   onDeleteShape: (id: string) => void;
+  onDuplicateShape?: (shape: PdfShapeAnnotation) => void;
   pageContainerRef?: (el: HTMLDivElement | null) => void;
   onPageRendered?: () => void;
 }
@@ -89,6 +91,28 @@ const AutoHeightTextarea: React.FC<AutoHeightTextareaProps> = ({
   );
 };
 
+const FILLABLE_KINDS: ReadonlySet<PdfShapeKind> = new Set([
+  'rect',
+  'circle',
+  'triangle',
+  'diamond',
+  'star',
+]);
+
+function buildStarPoints(minX: number, minY: number, w: number, h: number): string {
+  const cx = minX + w / 2;
+  const cy = minY + h / 2;
+  const outerR = Math.min(w, h) * 0.48;
+  const innerR = outerR * 0.42;
+  const pts: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+    const r = i % 2 === 0 ? outerR : innerR;
+    pts.push(`${(cx + r * Math.cos(angle)).toFixed(2)},${(cy + r * Math.sin(angle)).toFixed(2)}`);
+  }
+  return pts.join(' ');
+}
+
 function renderShapeSvgContent(
   shape: {
     id: string;
@@ -99,6 +123,7 @@ function renderShapeSvgContent(
     y2Pt: number;
     color: string;
     strokeWidth?: number;
+    filled?: boolean;
   },
   extraLeftPt: number,
   extraTopPt: number,
@@ -117,7 +142,9 @@ function renderShapeSvgContent(
   const w = Math.max(4 * zoom, maxX - minX);
   const h = Math.max(4 * zoom, maxY - minY);
   const sw = Math.max(1, (shape.strokeWidth ?? 2) * zoom);
-  const opacity = isDraft ? 0.7 : 1;
+  const opacity = isDraft ? 0.72 : 1;
+  const fillColor = shape.filled ? shape.color : 'transparent';
+  const fillOpacity = shape.filled ? 0.2 : 1;
 
   switch (shape.kind) {
     case 'rect':
@@ -127,7 +154,8 @@ function renderShapeSvgContent(
           y={minY}
           width={w}
           height={h}
-          fill="transparent"
+          fill={fillColor}
+          fillOpacity={fillOpacity}
           stroke={shape.color}
           strokeWidth={sw}
           opacity={opacity}
@@ -153,11 +181,50 @@ function renderShapeSvgContent(
           cy={(minY + maxY) / 2}
           rx={w / 2}
           ry={h / 2}
-          fill="transparent"
+          fill={fillColor}
+          fillOpacity={fillOpacity}
           stroke={shape.color}
           strokeWidth={sw}
           opacity={opacity}
         />
+      );
+    case 'triangle':
+      return (
+        <polygon
+          points={`${minX + w / 2},${minY} ${maxX},${maxY} ${minX},${maxY}`}
+          fill={fillColor}
+          fillOpacity={fillOpacity}
+          stroke={shape.color}
+          strokeWidth={sw}
+          strokeLinejoin="round"
+          opacity={opacity}
+        />
+      );
+    case 'diamond':
+      return (
+        <polygon
+          points={`${minX + w / 2},${minY} ${maxX},${minY + h / 2} ${minX + w / 2},${maxY} ${minX},${minY + h / 2}`}
+          fill={fillColor}
+          fillOpacity={fillOpacity}
+          stroke={shape.color}
+          strokeWidth={sw}
+          strokeLinejoin="round"
+          opacity={opacity}
+        />
+      );
+    case 'star':
+      return (
+        <g opacity={opacity}>
+          <rect x={minX} y={minY} width={w} height={h} fill="transparent" />
+          <polygon
+            points={buildStarPoints(minX, minY, w, h)}
+            fill={fillColor}
+            fillOpacity={shape.filled ? 0.28 : 1}
+            stroke={shape.color}
+            strokeWidth={sw}
+            strokeLinejoin="round"
+          />
+        </g>
       );
     case 'check': {
       const p1x = minX + 0.16 * w;
@@ -207,6 +274,49 @@ function renderShapeSvgContent(
         </g>
       );
     }
+    case 'question': {
+      const d = `M ${minX + 0.28 * w} ${minY + 0.3 * h} C ${minX + 0.28 * w} ${minY + 0.08 * h}, ${minX + 0.74 * w} ${minY + 0.08 * h}, ${minX + 0.74 * w} ${minY + 0.3 * h} C ${minX + 0.74 * w} ${minY + 0.48 * h}, ${minX + 0.5 * w} ${minY + 0.46 * h}, ${minX + 0.5 * w} ${minY + 0.64 * h}`;
+      return (
+        <g opacity={opacity}>
+          <rect x={minX} y={minY} width={w} height={h} fill="transparent" />
+          <path
+            d={d}
+            fill="none"
+            stroke={shape.color}
+            strokeWidth={sw}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle
+            cx={minX + 0.5 * w}
+            cy={minY + 0.84 * h}
+            r={Math.max(1.2 * zoom, sw * 0.65)}
+            fill={shape.color}
+          />
+        </g>
+      );
+    }
+    case 'exclamation':
+      return (
+        <g opacity={opacity}>
+          <rect x={minX} y={minY} width={w} height={h} fill="transparent" />
+          <line
+            x1={minX + 0.5 * w}
+            y1={minY + 0.14 * h}
+            x2={minX + 0.5 * w}
+            y2={minY + 0.64 * h}
+            stroke={shape.color}
+            strokeWidth={sw}
+            strokeLinecap="round"
+          />
+          <circle
+            cx={minX + 0.5 * w}
+            cy={minY + 0.84 * h}
+            r={Math.max(1.2 * zoom, sw * 0.65)}
+            fill={shape.color}
+          />
+        </g>
+      );
     case 'line':
       return (
         <g opacity={opacity}>
@@ -276,6 +386,7 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
   activeToolMode,
   toolColor,
   toolStrokeWidth,
+  toolFilled = false,
   annotations,
   activeAnnotId,
   onSelectAnnot,
@@ -288,6 +399,7 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
   onAddShape,
   onUpdateShape,
   onDeleteShape,
+  onDuplicateShape,
   pageContainerRef,
   onPageRendered,
 }) => {
@@ -302,6 +414,7 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
     y2Pt: number;
     color: string;
     strokeWidth: number;
+    filled?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -433,6 +546,7 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
     const kind = activeToolMode;
     const color = toolColor;
     const strokeWidth = toolStrokeWidth;
+    const filled = FILLABLE_KINDS.has(kind) ? toolFilled : false;
 
     let currentX2 = start.xPt;
     let currentY2 = start.yPt;
@@ -445,6 +559,7 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
       y2Pt: start.yPt,
       color,
       strokeWidth,
+      filled,
     });
 
     const onMove = (ev: PointerEvent) => {
@@ -460,6 +575,7 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
         y2Pt: currentY2,
         color,
         strokeWidth,
+        filled,
       });
     };
 
@@ -475,16 +591,21 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
       let finalY2 = currentY2;
 
       if (dist < 5) {
-        if (kind === 'check' || kind === 'cross') {
-          finalX1 = start.xPt - 10;
-          finalY1 = start.yPt - 10;
-          finalX2 = start.xPt + 10;
-          finalY2 = start.yPt + 10;
-        } else if (kind === 'rect' || kind === 'circle') {
-          finalX1 = start.xPt - 14;
-          finalY1 = start.yPt - 14;
-          finalX2 = start.xPt + 14;
-          finalY2 = start.yPt + 14;
+        if (kind === 'check' || kind === 'cross' || kind === 'question' || kind === 'exclamation') {
+          finalX1 = start.xPt - 11;
+          finalY1 = start.yPt - 11;
+          finalX2 = start.xPt + 11;
+          finalY2 = start.yPt + 11;
+        } else if (kind === 'star') {
+          finalX1 = start.xPt - 13;
+          finalY1 = start.yPt - 13;
+          finalX2 = start.xPt + 13;
+          finalY2 = start.yPt + 13;
+        } else if (kind === 'rect' || kind === 'circle' || kind === 'triangle' || kind === 'diamond') {
+          finalX1 = start.xPt - 18;
+          finalY1 = start.yPt - 18;
+          finalX2 = start.xPt + 18;
+          finalY2 = start.yPt + 18;
         } else if (kind === 'highlight') {
           finalX1 = start.xPt - 40;
           finalY1 = start.yPt - 7;
@@ -493,7 +614,7 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
         } else {
           finalX1 = start.xPt;
           finalY1 = start.yPt;
-          finalX2 = start.xPt + 48;
+          finalX2 = start.xPt + 52;
           finalY2 = start.yPt;
         }
       }
@@ -509,6 +630,7 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
         y2Pt: finalY2,
         color,
         strokeWidth,
+        ...(filled ? { filled: true } : {}),
       });
       onSelectShape(id);
     };
@@ -772,6 +894,25 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
                   </>
                 )}
 
+                {FILLABLE_KINDS.has(shape.kind) && (
+                  <>
+                    <span className="h-3.5 w-px bg-slate-700" />
+                    <button
+                      type="button"
+                      onClick={() => onUpdateShape(shape.id, { filled: !shape.filled })}
+                      className={`inline-flex items-center gap-1 rounded px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                        shape.filled
+                          ? 'bg-blue-600 text-white hover:bg-blue-500'
+                          : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                      }`}
+                      title={shape.filled ? 'Nur Umriss anzeigen' : 'Halbtransparent füllen'}
+                    >
+                      <PaintBucket className="h-3 w-3" />
+                      <span>{shape.filled ? 'Gefüllt' : 'Umriss'}</span>
+                    </button>
+                  </>
+                )}
+
                 <span className="h-3.5 w-px bg-slate-700" />
 
                 <div className="flex items-center gap-1 px-0.5">
@@ -797,6 +938,17 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
                 </div>
 
                 <span className="h-3.5 w-px bg-slate-700" />
+
+                {onDuplicateShape && (
+                  <button
+                    type="button"
+                    onClick={() => onDuplicateShape(shape)}
+                    className="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-white"
+                    title="Form / Symbol duplizieren"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </button>
+                )}
 
                 <button
                   type="button"

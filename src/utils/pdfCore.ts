@@ -401,6 +401,22 @@ function wrapTextLines(
  * `embedPage()` mit positivem X/Y-Offset gezeichnet und anschließend alle Textfelder
  * exakt positioniert – so entstehen niemals abgeschnittene negative Koordinaten.
  */
+function buildStarSvgPath(w: number, h: number): string {
+  const cx = w / 2;
+  const cy = h / 2;
+  const outerR = Math.min(w, h) * 0.48;
+  const innerR = outerR * 0.42;
+  const points: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+    const r = i % 2 === 0 ? outerR : innerR;
+    const px = cx + r * Math.cos(angle);
+    const py = cy + r * Math.sin(angle);
+    points.push(`${i === 0 ? 'M' : 'L'} ${px.toFixed(2)} ${py.toFixed(2)}`);
+  }
+  return `${points.join(' ')} Z`;
+}
+
 function drawShapeAnnotations(
   targetPage: ReturnType<PDFDocument['addPage']>,
   shapes: PdfShapeAnnotation[],
@@ -420,6 +436,7 @@ function drawShapeAnnotations(
     const maxY = Math.max(shape.y1Pt, shape.y2Pt);
     const w = Math.max(4, maxX - minX);
     const h = Math.max(4, maxY - minY);
+    const isFilled = Boolean(shape.filled);
 
     switch (shape.kind) {
       case 'rect':
@@ -428,8 +445,10 @@ function drawShapeAnnotations(
           y: toPdfY(maxY),
           width: w,
           height: h,
+          ...(isFilled ? { color, opacity: 0.2 } : {}),
           borderColor: color,
           borderWidth: sw,
+          borderOpacity: 1,
         });
         break;
       case 'highlight':
@@ -448,10 +467,48 @@ function drawShapeAnnotations(
           y: toPdfY((minY + maxY) / 2),
           xScale: w / 2,
           yScale: h / 2,
+          ...(isFilled ? { color, opacity: 0.2 } : {}),
           borderColor: color,
           borderWidth: sw,
+          borderOpacity: 1,
         });
         break;
+      case 'triangle': {
+        const path = `M ${(w / 2).toFixed(2)} 0 L ${w.toFixed(2)} ${h.toFixed(2)} L 0 ${h.toFixed(2)} Z`;
+        targetPage.drawSvgPath(path, {
+          x: toPdfX(minX),
+          y: toPdfY(minY),
+          ...(isFilled ? { color, opacity: 0.2 } : {}),
+          borderColor: color,
+          borderWidth: sw,
+          borderOpacity: 1,
+        });
+        break;
+      }
+      case 'diamond': {
+        const path = `M ${(w / 2).toFixed(2)} 0 L ${w.toFixed(2)} ${(h / 2).toFixed(2)} L ${(w / 2).toFixed(2)} ${h.toFixed(2)} L 0 ${(h / 2).toFixed(2)} Z`;
+        targetPage.drawSvgPath(path, {
+          x: toPdfX(minX),
+          y: toPdfY(minY),
+          ...(isFilled ? { color, opacity: 0.2 } : {}),
+          borderColor: color,
+          borderWidth: sw,
+          borderOpacity: 1,
+        });
+        break;
+      }
+      case 'star': {
+        const path = buildStarSvgPath(w, h);
+        targetPage.drawSvgPath(path, {
+          x: toPdfX(minX),
+          y: toPdfY(minY),
+          ...(isFilled ? { color, opacity: 0.28 } : {}),
+          borderColor: color,
+          borderWidth: sw,
+          borderOpacity: 1,
+        });
+        break;
+      }
       case 'check': {
         const p1 = { x: toPdfX(minX + 0.16 * w), y: toPdfY(minY + 0.54 * h) };
         const p2 = { x: toPdfX(minX + 0.42 * w), y: toPdfY(minY + 0.82 * h) };
@@ -488,6 +545,39 @@ function drawShapeAnnotations(
           thickness: sw,
           color,
           lineCap: LineCapStyle.Round,
+        });
+        break;
+      }
+      case 'question': {
+        const qPath = `M ${(0.28 * w).toFixed(2)} ${(0.3 * h).toFixed(2)} C ${(0.28 * w).toFixed(2)} ${(0.08 * h).toFixed(2)}, ${(0.74 * w).toFixed(2)} ${(0.08 * h).toFixed(2)}, ${(0.74 * w).toFixed(2)} ${(0.3 * h).toFixed(2)} C ${(0.74 * w).toFixed(2)} ${(0.48 * h).toFixed(2)}, ${(0.5 * w).toFixed(2)} ${(0.46 * h).toFixed(2)}, ${(0.5 * w).toFixed(2)} ${(0.64 * h).toFixed(2)}`;
+        targetPage.drawSvgPath(qPath, {
+          x: toPdfX(minX),
+          y: toPdfY(minY),
+          borderColor: color,
+          borderWidth: sw,
+          borderLineCap: LineCapStyle.Round,
+        });
+        targetPage.drawCircle({
+          x: toPdfX(minX + 0.5 * w),
+          y: toPdfY(minY + 0.84 * h),
+          size: Math.max(1.2, sw * 0.65),
+          color,
+        });
+        break;
+      }
+      case 'exclamation': {
+        targetPage.drawLine({
+          start: { x: toPdfX(minX + 0.5 * w), y: toPdfY(minY + 0.14 * h) },
+          end: { x: toPdfX(minX + 0.5 * w), y: toPdfY(minY + 0.64 * h) },
+          thickness: sw,
+          color,
+          lineCap: LineCapStyle.Round,
+        });
+        targetPage.drawCircle({
+          x: toPdfX(minX + 0.5 * w),
+          y: toPdfY(minY + 0.84 * h),
+          size: Math.max(1.2, sw * 0.65),
+          color,
         });
         break;
       }

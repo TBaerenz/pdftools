@@ -362,5 +362,110 @@ describe('pdfCore Algorithmen', () => {
     const wideWidth = (await PDFDocument.load(wideBytes)).getPage(0).getSize().width;
     expect(wideWidth - narrowWidth).toBeCloseTo(280, 1);
   });
-});
 
+  it('exportiert neue Formen (Dreieck, Raute, Stern), Feedback-Symbole (Frage, Hinweis) und optionale Füllung abwärtskompatibel', async () => {
+    const pdf = await makeTestPdf(1);
+    const exported = await exportEditedPdfBytes(
+      pdf,
+      [],
+      [
+        {
+          id: 'n1',
+          pageIndex: 0,
+          kind: 'triangle',
+          x1Pt: 40,
+          y1Pt: 40,
+          x2Pt: 100,
+          y2Pt: 95,
+          color: '#1d4ed8',
+          strokeWidth: 2,
+          filled: true,
+        },
+        {
+          id: 'n2',
+          pageIndex: 0,
+          kind: 'diamond',
+          x1Pt: 120,
+          y1Pt: 40,
+          x2Pt: 180,
+          y2Pt: 95,
+          color: '#7c3aed',
+          strokeWidth: 2.5,
+          filled: true,
+        },
+        {
+          id: 'n3',
+          pageIndex: 0,
+          kind: 'star',
+          x1Pt: 200,
+          y1Pt: 40,
+          x2Pt: 260,
+          y2Pt: 95,
+          color: '#eab308',
+          strokeWidth: 2,
+          filled: true,
+        },
+        {
+          id: 'n4',
+          pageIndex: 0,
+          kind: 'rect',
+          x1Pt: 280,
+          y1Pt: 40,
+          x2Pt: 340,
+          y2Pt: 95,
+          color: '#047857',
+          filled: true,
+        },
+        {
+          id: 'n5',
+          pageIndex: 0,
+          kind: 'circle',
+          x1Pt: 360,
+          y1Pt: 40,
+          x2Pt: 420,
+          y2Pt: 95,
+          color: '#dc2626',
+          filled: true,
+        },
+        {
+          id: 'n6',
+          pageIndex: 0,
+          kind: 'question',
+          x1Pt: 40,
+          y1Pt: 130,
+          x2Pt: 70,
+          y2Pt: 160,
+          color: '#1d4ed8',
+        },
+        {
+          id: 'n7',
+          pageIndex: 0,
+          kind: 'exclamation',
+          x1Pt: 90,
+          y1Pt: 130,
+          x2Pt: 120,
+          y2Pt: 160,
+          color: '#dc2626',
+          strokeWidth: 3,
+        },
+        {
+          id: 'n8',
+          pageIndex: 0,
+          kind: 'triangle',
+          x1Pt: -30,
+          y1Pt: 200,
+          x2Pt: 30,
+          y2Pt: 250,
+          color: '#0f172a',
+          // filled bewusst weggelassen (Abwärtskompatibilität)
+        },
+      ]
+    );
+
+    const loaded = await PDFDocument.load(exported);
+    const size = loaded.getPage(0).getSize();
+    expect(loaded.getPageCount()).toBe(1);
+    expect(size.width).toBeGreaterThan(595 + 30);
+    expect(size.height).toBeGreaterThanOrEqual(842);
+  });
+});

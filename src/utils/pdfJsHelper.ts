@@ -51,6 +51,28 @@ export async function renderPageToCanvas(
   };
 }
 
+export async function renderTextLayerToContainer(
+  pdfDoc: Awaited<ReturnType<typeof loadPdfDocument>>,
+  pageNumber: number,
+  container: HTMLDivElement,
+  scale: number
+): Promise<pdfjsLib.TextLayer> {
+  const page = await pdfDoc.getPage(pageNumber);
+  const viewport = page.getViewport({ scale });
+  const textContent = await page.getTextContent();
+
+  container.innerHTML = '';
+  container.style.setProperty('--total-scale-factor', String(viewport.scale));
+
+  const textLayer = new pdfjsLib.TextLayer({
+    textContentSource: textContent,
+    container,
+    viewport,
+  });
+  await textLayer.render();
+  return textLayer;
+}
+
 export async function pdfToJpgZipBytes(
   pdfBytes: Uint8Array,
   dpi: 72 | 150 | 300,

@@ -60,6 +60,26 @@ export const TOOLS_CATALOG: ToolDefinition[] = [
       glossaryTerms: ['mediabox', 'indexedDB', 'vectorVsPixel'],
     },
   },
+  {
+    id: 'notes',
+    name: 'PDF Notes',
+    englishName: 'PDF Notes',
+    category: 'pinned',
+    pinned: true,
+    shortDesc:
+      'Wissenschaftliche PDFs tiefgehend lesen, strukturieren, exzerpieren und bidirektional mit Notizen verknüpfen.',
+    acceptedExtensions: ['.pdf'],
+    acceptedMimeTypes: ['application/pdf'],
+    engine: 'pdfjs-dist',
+    engineLabel: 'Basis-JS (pdf.js + pdf-lib + TipTap)',
+    underTheHood: {
+      summary: 'Virtualisierter PDF-Reader + Outliner-Notizsystem + lokale Suche',
+      algorithmType: 'js-vector',
+      howItWorks:
+        'Große PDFs werden per Lazy-Rendering erst beim Scrollen lokal mit pdfjs-dist gezeichnet. Inhaltsverzeichnis, Markierungen, Exzerpte, Tags und Metadaten bleiben zu 100 % im Browser (IndexedDB / JSON-Projekt) und lassen sich als Markdown oder annotiertes PDF exportieren.',
+      glossaryTerms: ['clientSide', 'webWorker', 'indexedDB', 'vectorVsPixel'],
+    },
+  },
 
   // --- Kategorie 1: Seiten & Größe ---
   {

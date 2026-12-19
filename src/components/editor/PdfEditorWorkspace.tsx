@@ -4,6 +4,7 @@ import {
   Check,
   Circle,
   Columns2,
+  Diamond,
   Download,
   FileText,
   FolderOpen,
@@ -12,10 +13,14 @@ import {
   Link2,
   Loader2,
   Minus,
+  PaintBucket,
+  Plus,
   Save,
   Sparkles,
   Square,
+  Star,
   Trash2,
+  Triangle,
   Type,
   Upload,
   X,
@@ -72,18 +77,58 @@ interface ArrowClipBounds {
   containerH: number;
 }
 
-const TOOL_BUTTONS: { mode: PdfEditorToolMode; label: string; icon: React.FC<{ className?: string }> }[] = [
-  { mode: 'text', label: 'Text', icon: Type },
-  { mode: 'check', label: 'Haken', icon: Check },
-  { mode: 'cross', label: 'Kreuz', icon: X },
-  { mode: 'rect', label: 'Rechteck', icon: Square },
-  { mode: 'circle', label: 'Kreis', icon: Circle },
-  { mode: 'line', label: 'Linie', icon: Minus },
-  { mode: 'arrow', label: 'Pfeil', icon: ArrowUpRight },
-  { mode: 'highlight', label: 'Marker', icon: Highlighter },
+const QuestionGlyph: React.FC<{ className?: string }> = ({ className }) => (
+  <span className={`inline-flex items-center justify-center font-bold leading-none text-[13px] ${className ?? ''}`}>
+    ?
+  </span>
+);
+
+const ExclamationGlyph: React.FC<{ className?: string }> = ({ className }) => (
+  <span className={`inline-flex items-center justify-center font-bold leading-none text-[13px] ${className ?? ''}`}>
+    !
+  </span>
+);
+
+interface ToolButtonDef {
+  mode: PdfEditorToolMode;
+  label: string;
+  shortLabel: string;
+  group: 'text' | 'symbol' | 'shape';
+  icon: React.FC<{ className?: string }>;
+}
+
+const TOOL_BUTTONS: ToolButtonDef[] = [
+  { mode: 'text', label: 'Textfeld', shortLabel: 'Text', group: 'text', icon: Type },
+  { mode: 'check', label: 'Haken (richtig)', shortLabel: 'Haken', group: 'symbol', icon: Check },
+  { mode: 'cross', label: 'Kreuz (falsch)', shortLabel: 'Kreuz', group: 'symbol', icon: X },
+  { mode: 'star', label: 'Stern', shortLabel: 'Stern', group: 'symbol', icon: Star },
+  { mode: 'question', label: 'Fragezeichen', shortLabel: 'Frage', group: 'symbol', icon: QuestionGlyph },
+  { mode: 'exclamation', label: 'Ausrufezeichen', shortLabel: 'Hinweis', group: 'symbol', icon: ExclamationGlyph },
+  { mode: 'rect', label: 'Rechteck', shortLabel: 'Rechteck', group: 'shape', icon: Square },
+  { mode: 'circle', label: 'Kreis / Ellipse', shortLabel: 'Kreis', group: 'shape', icon: Circle },
+  { mode: 'triangle', label: 'Dreieck', shortLabel: 'Dreieck', group: 'shape', icon: Triangle },
+  { mode: 'diamond', label: 'Raute', shortLabel: 'Raute', group: 'shape', icon: Diamond },
+  { mode: 'line', label: 'Linie', shortLabel: 'Linie', group: 'shape', icon: Minus },
+  { mode: 'arrow', label: 'Pfeil', shortLabel: 'Pfeil', group: 'shape', icon: ArrowUpRight },
+  { mode: 'highlight', label: 'Textmarker', shortLabel: 'Marker', group: 'shape', icon: Highlighter },
 ];
 
-const TOOLBAR_COLORS = ['#dc2626', '#1d4ed8', '#047857', '#0f172a', '#eab308'];
+const FILLABLE_TOOL_MODES: ReadonlySet<PdfEditorToolMode> = new Set([
+  'rect',
+  'circle',
+  'triangle',
+  'diamond',
+  'star',
+]);
+
+const TOOLBAR_COLORS = [
+  { value: '#dc2626', label: 'Rot' },
+  { value: '#047857', label: 'Grün' },
+  { value: '#1d4ed8', label: 'Blau' },
+  { value: '#eab308', label: 'Gelb' },
+  { value: '#7c3aed', label: 'Violett' },
+  { value: '#0f172a', label: 'Schwarz' },
+];
 
 export const PdfEditorWorkspace: React.FC = () => {
   const tool = TOOLS_CATALOG.find((t) => t.id === 'edit')!;
@@ -116,7 +161,8 @@ export const PdfEditorWorkspace: React.FC = () => {
   const [activeShapeId, setActiveShapeId] = useState<string | null>(null);
   const [activeToolMode, setActiveToolMode] = useState<PdfEditorToolMode>('text');
   const [toolColor, setToolColor] = useState<string>('#dc2626');
-  const [toolStrokeWidth] = useState<number>(2);
+  const [toolStrokeWidth, setToolStrokeWidth] = useState<number>(2);
+  const [toolFilled, setToolFilled] = useState<boolean>(false);
 
   // Split-Screen Begleitdokument (seitenweise passend zu den PDF-Seiten)
   const [splitEnabled, setSplitEnabled] = useState(false);
@@ -231,7 +277,11 @@ export const PdfEditorWorkspace: React.FC = () => {
         setActiveAnnotId(null);
       }
 
-      if (activeShapeId && !target.closest('[data-pdf-shape-box]')) {
+      if (
+        activeShapeId &&
+        !target.closest('[data-pdf-shape-box]') &&
+        !target.closest('[data-pdf-shape-toolbar]')
+      ) {
         setActiveShapeId(null);
       }
 
@@ -790,16 +840,60 @@ export const PdfEditorWorkspace: React.FC = () => {
     if (activeShapeId === id) setActiveShapeId(null);
   };
 
+  const handleDuplicateShape = (shape: PdfShapeAnnotation) => {
+    const newId = crypto.randomUUID();
+    const copy: PdfShapeAnnotation = {
+      ...shape,
+      id: newId,
+      x1Pt: shape.x1Pt + 14,
+      y1Pt: shape.y1Pt + 14,
+      x2Pt: shape.x2Pt + 14,
+      y2Pt: shape.y2Pt + 14,
+    };
+    setShapes((prev) => [...prev, copy]);
+    setActiveShapeId(newId);
+  };
+
+  const handleSelectColor = (nextColor: string) => {
+    setToolColor(nextColor);
+    if (activeShapeId) {
+      handleUpdateShape(activeShapeId, { color: nextColor });
+    }
+  };
+
+  const handleChangeStrokeWidth = (delta: number) => {
+    const currentShape = activeShapeId ? shapes.find((s) => s.id === activeShapeId) : undefined;
+    const base = currentShape?.strokeWidth ?? toolStrokeWidth;
+    const next = Math.max(1, Math.min(8, Number((base + delta).toFixed(1))));
+    setToolStrokeWidth(next);
+    if (activeShapeId) {
+      handleUpdateShape(activeShapeId, { strokeWidth: next });
+    }
+  };
+
+  const handleToggleFilled = () => {
+    const currentShape = activeShapeId ? shapes.find((s) => s.id === activeShapeId) : undefined;
+    const next = !(currentShape?.filled ?? toolFilled);
+    setToolFilled(next);
+    if (activeShapeId && currentShape && FILLABLE_TOOL_MODES.has(currentShape.kind)) {
+      handleUpdateShape(activeShapeId, { filled: next });
+    }
+  };
+
   const handleSelectToolMode = (mode: PdfEditorToolMode) => {
     setActiveToolMode(mode);
     if (mode !== 'text') {
       setActiveAnnotId(null);
-      if (mode === 'highlight' && (toolColor === '#dc2626' || toolColor === '#0f172a')) {
+      if (mode === 'highlight') {
         setToolColor('#eab308');
-      } else if (mode === 'check' && toolColor === '#eab308') {
+      } else if (mode === 'check' && (toolColor === '#eab308' || toolColor === '#dc2626')) {
         setToolColor('#047857');
-      } else if (mode !== 'highlight' && toolColor === '#eab308') {
+      } else if (mode === 'cross' && (toolColor === '#eab308' || toolColor === '#047857')) {
         setToolColor('#dc2626');
+      } else if (mode === 'star' && toolColor === '#0f172a') {
+        setToolColor('#eab308');
+      } else if (toolColor === '#eab308' && mode !== 'star') {
+        setToolColor('#1d4ed8');
       }
     } else {
       setActiveShapeId(null);
@@ -998,176 +1092,247 @@ export const PdfEditorWorkspace: React.FC = () => {
 
   return (
     <section className="mx-auto flex w-full flex-1 min-h-0 max-w-[1600px] flex-col px-2 sm:px-3 pt-1.5 pb-1.5 gap-1.5">
-      {/* Kompakte Einzelzeilen-Werkzeugleiste für maximale PDF-Fläche */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-1.5 shrink-0">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-display text-sm font-bold text-slate-900 mr-0.5">
-            PDF bearbeiten
-          </span>
-          <div className="relative group">
+      {/* Kompakte zweizeilige Werkzeugleiste: Hauptaktionen oben, Symbole & geometrische Formen klar sichtbar darunter */}
+      <div className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 shrink-0 space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-display text-sm font-bold text-slate-900 mr-0.5">
+              PDF bearbeiten
+            </span>
+            <div className="relative group">
+              <button
+                type="button"
+                onClick={() => setUnderTheHoodToolId(tool.id)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-blue-700"
+                aria-label="Technik-Info zu PDF bearbeiten"
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+              </button>
+              <div
+                role="tooltip"
+                className="pointer-events-none hidden group-hover:block group-focus-within:block absolute left-0 top-full mt-2 z-50 w-72 rounded-xl border border-slate-200 bg-white p-3 text-left shadow-xl"
+              >
+                <div className="text-[11px] font-semibold text-blue-700">{tool.engineLabel}</div>
+                <p className="mt-0.5 text-xs font-semibold text-slate-900">{tool.underTheHood.summary}</p>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                  {tool.underTheHood.howItWorks}
+                </p>
+              </div>
+            </div>
+
+            <span className="h-4 w-px bg-slate-200 mx-0.5" aria-hidden="true" />
+
             <button
               type="button"
-              onClick={() => setUnderTheHoodToolId(tool.id)}
-              className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-blue-700"
-              aria-label="Technik-Info zu PDF bearbeiten"
+              onClick={() => setSplitEnabled((s) => !s)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                splitEnabled
+                  ? 'bg-blue-700 text-white'
+                  : 'border border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100'
+              }`}
             >
-              <HelpCircle className="h-3.5 w-3.5" />
+              <Columns2 className="h-3.5 w-3.5" />
+              <span>Begleitdokument {splitEnabled ? 'aus' : 'öffnen'}</span>
             </button>
-            <div
-              role="tooltip"
-              className="pointer-events-none hidden group-hover:block group-focus-within:block absolute left-0 top-full mt-2 z-50 w-72 rounded-xl border border-slate-200 bg-white p-3 text-left shadow-xl"
-            >
-              <div className="text-[11px] font-semibold text-blue-700">{tool.engineLabel}</div>
-              <p className="mt-0.5 text-xs font-semibold text-slate-900">{tool.underTheHood.summary}</p>
-              <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
-                {tool.underTheHood.howItWorks}
-              </p>
+
+            {splitEnabled && (
+              <button
+                type="button"
+                onClick={() => setScrollSyncEnabled((s) => !s)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition-colors ${
+                  scrollSyncEnabled
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                    : 'border-slate-200 bg-white text-slate-600'
+                }`}
+                title="Begleitdokument beim Scrollen des PDFs automatisch mitbewegen"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                <span>Scroll-Sync {scrollSyncEnabled ? 'aktiv' : 'aus'}</span>
+              </button>
+            )}
+
+            <div className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-1 py-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)))}
+                className="p-0.5 text-slate-600 hover:text-slate-900"
+                title="Verkleinern"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <span className="font-mono tabular-nums px-1 text-[11px] text-slate-700">
+                {Math.round(zoom * 100)} %
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.min(2.0, +(z + 0.15).toFixed(2)))}
+                className="p-0.5 text-slate-600 hover:text-slate-900"
+                title="Vergrößern"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
 
-          <span className="h-4 w-px bg-slate-200 mx-0.5" aria-hidden="true" />
-
-          <button
-            type="button"
-            onClick={() => setSplitEnabled((s) => !s)}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-              splitEnabled
-                ? 'bg-blue-700 text-white'
-                : 'border border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100'
-            }`}
-          >
-            <Columns2 className="h-3.5 w-3.5" />
-            <span>Begleitdokument {splitEnabled ? 'aus' : 'öffnen'}</span>
-          </button>
-
-          {splitEnabled && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {saveFeedback && (
+              <span className="text-[11px] font-medium text-emerald-700">{saveFeedback}</span>
+            )}
+            {projectControls}
             <button
               type="button"
-              onClick={() => setScrollSyncEnabled((s) => !s)}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition-colors ${
-                scrollSyncEnabled
-                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                  : 'border-slate-200 bg-white text-slate-600'
-              }`}
-              title="Begleitdokument beim Scrollen des PDFs automatisch mitbewegen"
+              onClick={handleSaveNow}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              title="Lokal im Browser sichern"
             >
-              <Link2 className="h-3.5 w-3.5" />
-              <span>Scroll-Sync {scrollSyncEnabled ? 'aktiv' : 'aus'}</span>
+              <Save className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Sichern</span>
             </button>
-          )}
-
-          <div className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-1 py-0.5 text-xs">
             <button
               type="button"
-              onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)))}
-              className="p-0.5 text-slate-600 hover:text-slate-900"
-              title="Verkleinern"
+              onClick={handleExportProjectFile}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              title="Als Projektdatei (.lokalpdf.json) speichern"
             >
-              <ZoomOut className="h-3.5 w-3.5" />
+              <Sparkles className="h-3.5 w-3.5 text-blue-700" />
+              <span className="hidden md:inline">Projekt (.json)</span>
             </button>
-            <span className="font-mono tabular-nums px-1 text-[11px] text-slate-700">
-              {Math.round(zoom * 100)} %
-            </span>
             <button
               type="button"
-              onClick={() => setZoom((z) => Math.min(2.0, +(z + 0.15).toFixed(2)))}
-              className="p-0.5 text-slate-600 hover:text-slate-900"
-              title="Vergrößern"
+              disabled={isProcessing}
+              onClick={handleClickExportPdf}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-1 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
             >
-              <ZoomIn className="h-3.5 w-3.5" />
+              {isProcessing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              <span>Fertiges PDF exportieren</span>
             </button>
           </div>
+        </div>
 
-          <span className="h-4 w-px bg-slate-200 mx-0.5" aria-hidden="true" />
+        {/* Zeile 2: Interaktive Werkzeuge (Text, Symbole, geometrische Formen, Farbe, Strichstärke & Füllung) */}
+        <div
+          data-pdf-shape-toolbar
+          className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-slate-100 pt-1.5"
+        >
+          <div className="flex flex-wrap items-center gap-1">
+            {(['text', 'symbol', 'shape'] as const).map((group, groupIdx) => (
+              <React.Fragment key={group}>
+                {groupIdx > 0 && (
+                  <span className="h-4 w-px bg-slate-200 mx-0.5 hidden sm:inline-block" aria-hidden="true" />
+                )}
+                <div className="flex flex-wrap items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                  {TOOL_BUTTONS.filter((b) => b.group === group).map(({ mode, label, shortLabel, icon: Icon }) => {
+                    const active = activeToolMode === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => handleSelectToolMode(mode)}
+                        title={label}
+                        aria-pressed={active}
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                          active
+                            ? 'bg-blue-700 text-white shadow-xs'
+                            : 'text-slate-700 hover:bg-white hover:text-slate-900'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                        <span className="hidden md:inline whitespace-nowrap">{shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </React.Fragment>
+            ))}
+          </div>
 
-          {/* Zeichen- & Markierungswerkzeuge */}
-          <div className="flex flex-wrap items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-            {TOOL_BUTTONS.map(({ mode, label, icon: Icon }) => {
-              const active = activeToolMode === mode;
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => handleSelectToolMode(mode)}
-                  title={label}
-                  aria-pressed={active}
-                  className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors ${
-                    active
-                      ? 'bg-blue-700 text-white shadow-xs'
-                      : 'text-slate-700 hover:bg-white hover:text-slate-900'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span className="hidden 2xl:inline">{label}</span>
-                </button>
-              );
-            })}
+          {/* Stil-Steuerung: Farbe, Strichstärke & Füllung (wirkt auf neue & aktive Formen!) */}
+          {(() => {
+            const selectedShape = activeShapeId ? shapes.find((s) => s.id === activeShapeId) : undefined;
+            const currentColor = selectedShape?.color ?? toolColor;
+            const currentStroke = selectedShape?.strokeWidth ?? toolStrokeWidth;
+            const currentFilled = selectedShape?.filled ?? toolFilled;
+            const showFillToggle =
+              FILLABLE_TOOL_MODES.has(activeToolMode) ||
+              (selectedShape ? FILLABLE_TOOL_MODES.has(selectedShape.kind) : false);
 
-            {activeToolMode !== 'text' && (
-              <>
-                <span className="h-4 w-px bg-slate-200 mx-0.5" aria-hidden="true" />
-                <div className="flex items-center gap-1 px-1">
+            return (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5">
+                <div className="flex items-center gap-1" role="group" aria-label="Farbwahl">
                   {TOOLBAR_COLORS.map((c) => (
                     <button
-                      key={c}
+                      key={c.value}
                       type="button"
-                      onClick={() => setToolColor(c)}
-                      className={`h-3.5 w-3.5 rounded-full border ${
-                        toolColor === c ? 'border-slate-900 ring-1 ring-slate-900 scale-110' : 'border-slate-300'
+                      onClick={() => handleSelectColor(c.value)}
+                      className={`h-4 w-4 rounded-full border transition-transform ${
+                        currentColor.toLowerCase() === c.value.toLowerCase()
+                          ? 'border-slate-900 ring-1 ring-slate-900 scale-110'
+                          : 'border-slate-300 hover:scale-105'
                       }`}
-                      style={{ backgroundColor: c }}
-                      title={`Werkzeugfarbe ${c}`}
+                      style={{ backgroundColor: c.value }}
+                      title={`Farbe: ${c.label}`}
+                      aria-label={`Farbe ${c.label}`}
                     />
                   ))}
                   <input
                     type="color"
-                    value={toolColor}
-                    onChange={(e) => setToolColor(e.target.value)}
-                    className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                    value={currentColor}
+                    onChange={(e) => handleSelectColor(e.target.value)}
+                    className="h-4.5 w-5 cursor-pointer border-0 bg-transparent p-0"
                     title="Eigene Farbe wählen"
+                    aria-label="Eigene Farbe wählen"
                   />
                 </div>
-              </>
-            )}
-          </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {saveFeedback && (
-            <span className="text-[11px] font-medium text-emerald-700">{saveFeedback}</span>
-          )}
-          {projectControls}
-          <button
-            type="button"
-            onClick={handleSaveNow}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-            title="Lokal im Browser sichern"
-          >
-            <Save className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Sichern</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleExportProjectFile}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-            title="Als Projektdatei (.lokalpdf.json) speichern"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-blue-700" />
-            <span className="hidden md:inline">Projekt (.json)</span>
-          </button>
-          <button
-            type="button"
-            disabled={isProcessing}
-            onClick={handleClickExportPdf}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-1 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
-          >
-            {isProcessing ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Download className="h-3.5 w-3.5" />
-            )}
-            <span>Fertiges PDF exportieren</span>
-          </button>
+                <span className="h-4 w-px bg-slate-200" aria-hidden="true" />
+
+                <div className="inline-flex items-center gap-0.5 text-[11px]" title="Strichstärke">
+                  <button
+                    type="button"
+                    onClick={() => handleChangeStrokeWidth(-0.5)}
+                    className="rounded p-0.5 text-slate-600 hover:bg-white hover:text-slate-900"
+                    aria-label="Strichstärke verringern"
+                  >
+                    <Minus className="h-3 w-3" />
+                  </button>
+                  <span className="font-mono tabular-nums px-1 text-slate-700 min-w-[2.1rem] text-center">
+                    {currentStroke} pt
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleChangeStrokeWidth(0.5)}
+                    className="rounded p-0.5 text-slate-600 hover:bg-white hover:text-slate-900"
+                    aria-label="Strichstärke erhöhen"
+                  >
+                    <Plus className="h-3 w-3" />
+                  </button>
+                </div>
+
+                {showFillToggle && (
+                  <>
+                    <span className="h-4 w-px bg-slate-200" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={handleToggleFilled}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        currentFilled
+                          ? 'bg-blue-700 text-white'
+                          : 'text-slate-700 hover:bg-white'
+                      }`}
+                      title={currentFilled ? 'Nur Umriss zeichnen' : 'Form halbtransparent füllen'}
+                    >
+                      <PaintBucket className="h-3 w-3" />
+                      <span>{currentFilled ? 'Gefüllt' : 'Umriss'}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
 
@@ -1235,6 +1400,7 @@ export const PdfEditorWorkspace: React.FC = () => {
               activeToolMode={activeToolMode}
               toolColor={toolColor}
               toolStrokeWidth={toolStrokeWidth}
+              toolFilled={toolFilled}
               annotations={annotations}
               activeAnnotId={activeAnnotId}
               onSelectAnnot={setActiveAnnotId}
@@ -1247,6 +1413,7 @@ export const PdfEditorWorkspace: React.FC = () => {
               onAddShape={handleAddShape}
               onUpdateShape={handleUpdateShape}
               onDeleteShape={handleDeleteShape}
+              onDuplicateShape={handleDuplicateShape}
               onPageRendered={scheduleArrowUpdate}
               pageContainerRef={(el) => {
                 if (el) pageOriginRefs.current.set(idx, el);

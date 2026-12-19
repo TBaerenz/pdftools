@@ -350,7 +350,7 @@ export const TopNavBar: React.FC = () => {
               zeroUploadOpen
                 ? 'border-emerald-400 bg-emerald-100 text-emerald-950 shadow-xs'
                 : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-            } ${activeToolId === 'edit' && attentionGlowActive ? 'ring-2 ring-sky-500 ring-offset-1' : ''}`}
+            } ${(activeToolId === 'edit' || activeToolId === 'notes') && attentionGlowActive ? 'ring-2 ring-sky-500 ring-offset-1' : ''}`}
             aria-label="Zero-Upload Datenschutz- & Engine-Status öffnen"
           >
             <ShieldCheck className="h-4 w-4 text-emerald-700 shrink-0" aria-hidden="true" />
@@ -362,8 +362,8 @@ export const TopNavBar: React.FC = () => {
             />
           </button>
 
-          {/* Aufmerksamkeits-Sprechblase im Edit-PDF-Modus (da dort keine untere Leiste existiert) */}
-          {activeToolId === 'edit' && attentionBubbleVisible && !zeroUploadOpen && (
+          {/* Aufmerksamkeits-Sprechblase im Vollbild-Workspace (da dort keine untere Leiste existiert) */}
+          {(activeToolId === 'edit' || activeToolId === 'notes') && attentionBubbleVisible && !zeroUploadOpen && (
             <div className="absolute right-0 top-full mt-2 z-50 w-72">
               <div className="flex items-start gap-2 rounded-xl border border-blue-200 bg-slate-900 px-3.5 py-2.5 text-xs text-white shadow-xl">
                 <button
