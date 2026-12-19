@@ -24,6 +24,7 @@ import type {
   PdfNotesSnapshot,
 } from '../../types/tools';
 import { getSemanticColorPreset, SEMANTIC_COLOR_PRESETS } from './constants';
+import { formatPageLabel, formatPageRef } from './pageLabels';
 import type { NotesSearchResult, NotesSearchSource } from './notesSearch';
 
 interface NotesSidebarHubProps {
@@ -31,6 +32,7 @@ interface NotesSidebarHubProps {
   onTabChange: (tab: PdfNotesSidebarTab) => void;
   outline: PdfNotesOutlineItem[];
   pageCount: number;
+  pageLabels?: string[];
   currentPageIndex: number;
   onJumpToPage: (pageIndex: number) => void;
   onJumpToHighlight: (highlight: PdfNotesHighlight) => void;
@@ -63,6 +65,7 @@ export const NotesSidebarHub: React.FC<NotesSidebarHubProps> = ({
   onTabChange,
   outline,
   pageCount,
+  pageLabels,
   currentPageIndex,
   onJumpToPage,
   onJumpToHighlight,
@@ -199,7 +202,7 @@ export const NotesSidebarHub: React.FC<NotesSidebarHubProps> = ({
 
               {node.pageIndex >= 0 && (
                 <span className="font-mono text-[10px] tabular-nums text-slate-400 shrink-0 ml-0.5">
-                  {node.pageIndex + 1}
+                  {formatPageLabel(node.pageIndex, pageLabels)}
                 </span>
               )}
             </div>
@@ -305,7 +308,7 @@ export const NotesSidebarHub: React.FC<NotesSidebarHubProps> = ({
                               : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
                           }`}
                         >
-                          <span>{idx + 1}</span>
+                          <span>{formatPageLabel(idx, pageLabels)}</span>
                           {cnt > 0 && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
                         </button>
                       );
@@ -474,7 +477,7 @@ export const NotesSidebarHub: React.FC<NotesSidebarHubProps> = ({
                           className="font-mono font-semibold text-blue-700 hover:underline"
                           title="Direkt zur Textstelle springen"
                         >
-                          S. {h.pageIndex + 1}
+                          {formatPageRef(h.pageIndex, pageLabels)}
                         </button>
                       </div>
 
@@ -543,7 +546,7 @@ export const NotesSidebarHub: React.FC<NotesSidebarHubProps> = ({
                         onClick={() => onJumpToPage(snap.pageIndex)}
                         className="font-mono font-semibold text-blue-700 hover:underline"
                       >
-                        S. {snap.pageIndex + 1}
+                        {formatPageRef(snap.pageIndex, pageLabels)}
                       </button>
                     </div>
                     <button

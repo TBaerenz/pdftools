@@ -51,3 +51,35 @@ export function extractLinkedHighlightIdsFromHtml(html: string): Set<string> {
   }
   return ids;
 }
+
+/**
+ * Führt ältere, seitenbezogene Notizen (aus früheren Projekten mit Seiten-Sync)
+ * verlustfrei in das einheitliche Notizdokument zusammen und setzt jeweils einen Seitenverweis davor.
+ */
+export function mergeLegacyPageNotesIntoDocument(
+  documentHtml: string,
+  pageNotesHtml: string[] | undefined,
+  pageLabels?: string[]
+): string {
+  const base = ensureHtmlContent(documentHtml || '').trim();
+  if (!Array.isArray(pageNotesHtml) || pageNotesHtml.length === 0) {
+    return base;
+  }
+
+  const additions: string[] = [];
+  for (let i = 0; i < pageNotesHtml.length; i++) {
+    const raw = (pageNotesHtml[i] || '').trim();
+    if (!raw) continue;
+    const stripped = raw.replace(/<[^>]+>/g, '').trim();
+    if (!stripped && !/<img\b/i.test(raw)) continue;
+
+    const labelNum = pageLabels?.[i]?.trim() || String(i + 1);
+    const refLabel = `S. ${labelNum}`;
+    const pillHtml = `<p><span data-page-index="${i}" data-label="${refLabel}" data-deep-link="true" class="notes-deep-link-pill" contenteditable="false">[${refLabel}]</span></p>`;
+    additions.push(`${pillHtml}${ensureHtmlContent(raw)}`);
+  }
+
+  if (additions.length === 0) return base;
+  return base ? `${base}${additions.join('')}` : additions.join('');
+}
+

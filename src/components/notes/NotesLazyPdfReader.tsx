@@ -16,18 +16,24 @@ import type {
   PdfNotesSemanticColorId,
   PdfNotesSnapshot,
 } from '../../types/tools';
-import { renderPageToCanvas, renderTextLayerToContainer } from '../../utils/pdfJsHelper';
+import {
+  cancelCanvasRender,
+  isRenderingCancelledError,
+  renderPageToCanvas,
+  renderTextLayerToContainer,
+} from '../../utils/pdfJsHelper';
 import {
   getSemanticColorPreset,
   READER_THEMES,
   SEMANTIC_COLOR_PRESETS,
 } from './constants';
-import { NotesPinnedSplitPane } from './NotesPinnedSplitPane';
+import { NotesPinnedSplitPane, type PinnedDockPosition } from './NotesPinnedSplitPane';
 import {
   cropCanvasToDataUrl,
   normalizeSelectionRects,
   parseTagInput,
 } from './selectionUtils';
+import { formatPageLabel, formatPageRef } from './pageLabels';
 
 export type PdfNotesInteractionMode = 'select' | 'snapshot';
 
@@ -45,6 +51,7 @@ interface SelectionDraft {
 interface LazyPdfPageProps {
   pdfDoc: PDFDocumentProxy;
   pageNumber: number; // 1-basiert
+  pageLabel?: string;
   scale: number;
   defaultWidthPt: number;
   defaultHeightPt: number;
@@ -62,6 +69,7 @@ interface LazyPdfPageProps {
 const LazyPdfPage: React.FC<LazyPdfPageProps> = ({
   pdfDoc,
   pageNumber,
+  pageLabel,
   scale,
   defaultWidthPt,
   defaultHeightPt,
@@ -82,6 +90,8 @@ const LazyPdfPage: React.FC<LazyPdfPageProps> = ({
 
   const [shouldRender, setShouldRender] = useState(pageNumber <= 3);
   const [rendering, setRendering] = useState(false);
+  const [renderError, setRenderError] = useState<string | null>(null);
+  const [renderRetryNonce, setRenderRetryNonce] = useState(0);
   const [dimsPt, setDimsPt] = useState<{ w: number; h: number }>({
     w: defaultWidthPt,
     h: defaultHeightPt,
@@ -120,41 +130,47 @@ const LazyPdfPage: React.FC<LazyPdfPageProps> = ({
     if (!canvas) return;
 
     setRendering(true);
-    const renderCanvasPromise = renderPageToCanvas(pdfDoc, pageNumber, canvas, scale).then(
-      (res) => {
+    setRenderError(null);
+    const isCancelled = () => cancelled;
+
+    const renderCanvasPromise = renderPageToCanvas(pdfDoc, pageNumber, canvas, scale, isCancelled)
+      .then((res) => {
         if (cancelled) return;
         setDimsPt({ w: res.widthPt, h: res.heightPt });
         onPageMeasured?.(pageIndex, res.widthPt, res.heightPt);
-      }
-    );
+      })
+      .catch((err) => {
+        if (cancelled || isRenderingCancelledError(err)) return;
+        console.warn(`[PDF Notes] Seite ${pageNumber} konnte nicht gerendert werden:`, err);
+        setRenderError('Diese Seite konnte lokal nicht vollständig dargestellt werden.');
+      });
 
     const renderTextPromise = textLayerContainer
-      ? renderTextLayerToContainer(pdfDoc, pageNumber, textLayerContainer, scale)
+      ? renderTextLayerToContainer(pdfDoc, pageNumber, textLayerContainer, scale, isCancelled)
           .then((tl) => {
+            if (!tl) return;
             if (cancelled) {
               tl.cancel();
             } else {
               activeTextLayer = tl;
             }
           })
-          .catch(() => {
-            // Kein Textlayer (z. B. reiner Bild-Scan)
+          .catch((err) => {
+            if (cancelled || isRenderingCancelledError(err)) return;
+            // Kein Textlayer verfügbar (z. B. reiner Bild-Scan)
           })
       : Promise.resolve();
 
-    Promise.all([renderCanvasPromise, renderTextPromise])
-      .catch(() => {
-        // Seite abgebrochen
-      })
-      .finally(() => {
-        if (!cancelled) setRendering(false);
-      });
+    Promise.all([renderCanvasPromise, renderTextPromise]).finally(() => {
+      if (!cancelled) setRendering(false);
+    });
 
     return () => {
       cancelled = true;
+      cancelCanvasRender(canvas);
       activeTextLayer?.cancel();
     };
-  }, [pdfDoc, pageNumber, pageIndex, scale, shouldRender, onPageMeasured]);
+  }, [pdfDoc, pageNumber, pageIndex, scale, shouldRender, onPageMeasured, renderRetryNonce]);
 
   const handleSnapshotPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (interactionMode !== 'snapshot' || e.button !== 0) return;
@@ -208,7 +224,7 @@ const LazyPdfPage: React.FC<LazyPdfPageProps> = ({
       pageIndex,
       rect: finalBox,
       imageDataUrl,
-      caption: `Abbildung / Bereich (S. ${pageNumber})`,
+      caption: `Abbildung / Bereich (S. ${pageLabel || pageNumber})`,
       tags: ['snapshot'],
       createdAt: Date.now(),
     });
@@ -288,10 +304,24 @@ const LazyPdfPage: React.FC<LazyPdfPageProps> = ({
       {shouldRender && (
         <div
           ref={textLayerRef}
+          onDragStart={(e) => e.preventDefault()}
           className={`pdf-notes-text-layer ${
             interactionMode === 'snapshot' ? 'pointer-events-none' : ''
           }`}
         />
+      )}
+
+      {renderError && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-white/95 p-4 text-center">
+          <p className="text-xs font-medium text-slate-700">{renderError}</p>
+          <button
+            type="button"
+            onClick={() => setRenderRetryNonce((n) => n + 1)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            Seite erneut laden
+          </button>
+        </div>
       )}
 
       {/* Snapshot-Auswahl-Overlay */}
@@ -325,8 +355,9 @@ const LazyPdfPage: React.FC<LazyPdfPageProps> = ({
 
       <span
         className={`pointer-events-none absolute bottom-2 right-2 z-10 rounded border px-1.5 py-0.5 font-mono text-[10px] ${themeMeta.pageBadgeClass}`}
+        title={pageLabel && pageLabel !== String(pageNumber) ? `Buchseite ${pageLabel} (PDF-Seite ${pageNumber})` : `Seite ${pageNumber}`}
       >
-        {pageNumber}
+        {pageLabel || pageNumber}
       </span>
     </div>
   );
@@ -339,6 +370,8 @@ export interface NotesLazyPdfReaderHandle {
 
 interface NotesLazyPdfReaderProps {
   pdfDoc: PDFDocumentProxy;
+  pdfBytes?: Uint8Array | null;
+  pageLabels?: string[];
   scale: number;
   theme: PdfNotesReaderTheme;
   interactionMode: PdfNotesInteractionMode;
@@ -359,6 +392,7 @@ interface NotesLazyPdfReaderProps {
   linkedHighlightIds?: ReadonlySet<string>;
   onJumpToNoteForHighlight?: (highlightId: string) => void;
   onScrollNotify?: () => void;
+  onNotify?: (msg: string) => void;
 }
 
 export const NotesLazyPdfReader = React.forwardRef<
@@ -368,6 +402,8 @@ export const NotesLazyPdfReader = React.forwardRef<
   (
     {
       pdfDoc,
+      pdfBytes,
+      pageLabels,
       scale,
       theme,
       interactionMode,
@@ -388,6 +424,7 @@ export const NotesLazyPdfReader = React.forwardRef<
       linkedHighlightIds,
       onJumpToNoteForHighlight,
       onScrollNotify,
+      onNotify,
     },
     ref
   ) => {
@@ -396,7 +433,9 @@ export const NotesLazyPdfReader = React.forwardRef<
     const [baseSizePt, setBaseSizePt] = useState<{ w: number; h: number }>({ w: 595, h: 842 });
     const [returnPageIndex, setReturnPageIndex] = useState<number | null>(null);
     const [pulsedHighlightId, setPulsedHighlightId] = useState<string | null>(null);
-    const [splitTopPercent, setSplitTopPercent] = useState(38);
+    const [splitPercent, setSplitPercent] = useState(38);
+    const [pinnedDockPosition, setPinnedDockPosition] = useState<PinnedDockPosition>('top');
+    const [floatingPos, setFloatingPos] = useState<{ x: number; y: number }>({ x: 24, y: 24 });
 
     // Popover bei neuer Textauswahl
     const [selectionDraft, setSelectionDraft] = useState<SelectionDraft | null>(null);
@@ -609,13 +648,16 @@ export const NotesLazyPdfReader = React.forwardRef<
       e.preventDefault();
       const outer = outerRef.current;
       if (!outer) return;
-      const startY = e.clientY;
-      const startPct = splitTopPercent;
-      const totalH = outer.clientHeight || 600;
+      const isHorizontal = pinnedDockPosition === 'left' || pinnedDockPosition === 'right';
+      const startCoord = isHorizontal ? e.clientX : e.clientY;
+      const startPct = splitPercent;
+      const totalSize = (isHorizontal ? outer.clientWidth : outer.clientHeight) || 600;
+      const sign = pinnedDockPosition === 'bottom' || pinnedDockPosition === 'right' ? -1 : 1;
 
       const onMove = (ev: PointerEvent) => {
-        const deltaPct = ((ev.clientY - startY) / totalH) * 100;
-        setSplitTopPercent(Math.max(20, Math.min(72, startPct + deltaPct)));
+        const curCoord = isHorizontal ? ev.clientX : ev.clientY;
+        const deltaPct = (((curCoord - startCoord) * sign) / totalSize) * 100;
+        setSplitPercent(Math.max(20, Math.min(72, startPct + deltaPct)));
       };
       const onUp = () => {
         window.removeEventListener('pointermove', onMove);
@@ -623,7 +665,36 @@ export const NotesLazyPdfReader = React.forwardRef<
         document.body.style.cursor = '';
         document.body.style.userSelect = '';
       };
-      document.body.style.cursor = 'row-resize';
+      document.body.style.cursor = isHorizontal ? 'col-resize' : 'row-resize';
+      document.body.style.userSelect = 'none';
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    };
+
+    const startFloatingDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      const outer = outerRef.current;
+      if (!outer) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const originX = floatingPos.x;
+      const originY = floatingPos.y;
+      const outerW = outer.clientWidth;
+      const outerH = outer.clientHeight;
+
+      const onMove = (ev: PointerEvent) => {
+        const nextX = Math.max(8, Math.min(Math.max(8, outerW - 240), originX + (ev.clientX - startX)));
+        const nextY = Math.max(8, Math.min(Math.max(8, outerH - 120), originY + (ev.clientY - startY)));
+        setFloatingPos({ x: nextX, y: nextY });
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+      };
+      document.body.style.cursor = 'move';
       document.body.style.userSelect = 'none';
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
@@ -650,76 +721,142 @@ export const NotesLazyPdfReader = React.forwardRef<
       else snapshotsByPage.set(s.pageIndex, [s]);
     }
 
+    const isPinnedSide = pinnedDockPosition === 'left' || pinnedDockPosition === 'right';
+    const pinnedPaneNode =
+      pinnedPageIndex !== null ? (
+        <NotesPinnedSplitPane
+          pdfDoc={pdfDoc}
+          pdfBytes={pdfBytes}
+          pinnedPageIndex={pinnedPageIndex}
+          pageLabels={pageLabels}
+          onPinnedPageChange={onPinnedPageChange}
+          scale={scale}
+          theme={theme}
+          dockPosition={pinnedDockPosition}
+          onDockPositionChange={setPinnedDockPosition}
+          onFloatingDragStart={startFloatingDrag}
+          onNotify={onNotify}
+          onUnpin={onUnpinSplit}
+        />
+      ) : null;
+
+    const resizeDividerNode =
+      pinnedPageIndex !== null && pinnedDockPosition !== 'floating' ? (
+        <div
+          role="separator"
+          aria-orientation={isPinnedSide ? 'vertical' : 'horizontal'}
+          onPointerDown={startSplitResize}
+          className={`${
+            isPinnedSide ? 'w-1.5 cursor-col-resize' : 'h-1.5 cursor-row-resize'
+          } shrink-0 bg-slate-300/70 hover:bg-blue-400 transition-colors`}
+          title={
+            isPinnedSide
+              ? 'Breite der angehefteten Ansicht anpassen'
+              : 'Höhe der angehefteten Ansicht anpassen'
+          }
+        />
+      ) : null;
+
     return (
       <div
         ref={outerRef}
-        className={`relative flex-1 min-h-0 flex flex-col ${themeMeta.containerBg} transition-colors`}
+        className={`relative flex-1 min-h-0 flex ${
+          pinnedPageIndex !== null && isPinnedSide ? 'flex-row' : 'flex-col'
+        } ${themeMeta.containerBg} transition-colors`}
       >
-        {/* Optionaler oberer angehefteter Bereich (Interne Split-View) */}
-        {pinnedPageIndex !== null && (
-          <>
-            <div className="min-h-0 shrink-0" style={{ height: `${splitTopPercent}%` }}>
-              <NotesPinnedSplitPane
-                pdfDoc={pdfDoc}
-                pinnedPageIndex={pinnedPageIndex}
-                onPinnedPageChange={onPinnedPageChange}
-                scale={scale}
-                theme={theme}
-                onUnpin={onUnpinSplit}
-              />
-            </div>
-            <div
-              role="separator"
-              aria-orientation="horizontal"
-              onPointerDown={startSplitResize}
-              className="h-1.5 shrink-0 cursor-row-resize bg-slate-300/70 hover:bg-blue-400 transition-colors"
-              title="Höhe der angehefteten Ansicht anpassen"
-            />
-          </>
-        )}
+        {/* Angeheftete Ansicht oben oder links */}
+        {pinnedPageIndex !== null &&
+          (pinnedDockPosition === 'top' || pinnedDockPosition === 'left') && (
+            <>
+              <div
+                className="min-h-0 min-w-0 shrink-0"
+                style={isPinnedSide ? { width: `${splitPercent}%` } : { height: `${splitPercent}%` }}
+              >
+                {pinnedPaneNode}
+              </div>
+              {resizeDividerNode}
+            </>
+          )}
 
-        {/* Snapshot-Modus Hinweisbanner */}
-        {interactionMode === 'snapshot' && (
-          <div className="flex items-center justify-center gap-2 border-b border-blue-200 bg-blue-50 px-3 py-1 text-[11px] font-medium text-blue-900 shrink-0">
-            <Camera className="h-3.5 w-3.5 text-blue-700" />
-            <span>
-              Snapshot-Werkzeug aktiv: Rechteck auf einer PDF-Seite aufziehen, um Grafik, Tabelle
-              oder Formel zu übernehmen.
-            </span>
+        {/* Haupt-Lesespalte (Snapshot-Hinweis + Scrollbereich) */}
+        <div className="flex flex-1 min-w-0 min-h-0 flex-col">
+          {/* Snapshot-Modus Hinweisbanner */}
+          {interactionMode === 'snapshot' && (
+            <div className="flex items-center justify-center gap-2 border-b border-blue-200 bg-blue-50 px-3 py-1 text-[11px] font-medium text-blue-900 shrink-0">
+              <Camera className="h-3.5 w-3.5 text-blue-700" />
+              <span>
+                Snapshot-Werkzeug aktiv: Rechteck auf einer PDF-Seite aufziehen, um Grafik, Tabelle
+                oder Formel zu übernehmen.
+              </span>
+            </div>
+          )}
+
+          {/* Haupt-Scrollbereich */}
+          <div
+            ref={scrollRef}
+            onScroll={handleScroll}
+            onMouseUp={handleMouseUp}
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) {
+                setActiveHighlightPopover(null);
+              }
+            }}
+            className="flex-1 min-h-0 overflow-auto p-4 sm:p-5 space-y-4"
+          >
+            {pageNumbers.map((pageNum) => (
+              <LazyPdfPage
+                key={pageNum}
+                pdfDoc={pdfDoc}
+                pageNumber={pageNum}
+                pageLabel={formatPageLabel(pageNum - 1, pageLabels)}
+                scale={scale}
+                defaultWidthPt={baseSizePt.w}
+                defaultHeightPt={baseSizePt.h}
+                theme={theme}
+                interactionMode={interactionMode}
+                pageHighlights={highlightsByPage.get(pageNum - 1) || []}
+                pageSnapshots={snapshotsByPage.get(pageNum - 1) || []}
+                pulsedHighlightId={pulsedHighlightId}
+                scrollRootRef={scrollRef}
+                onHighlightClick={handleHighlightClick}
+                onSnapshotCreated={onCreateSnapshot}
+              />
+            ))}
+          </div>
+        </div>
+
+        {/* Angeheftete Ansicht unten oder rechts */}
+        {pinnedPageIndex !== null &&
+          (pinnedDockPosition === 'bottom' || pinnedDockPosition === 'right') && (
+            <>
+              {resizeDividerNode}
+              <div
+                className="min-h-0 min-w-0 shrink-0"
+                style={isPinnedSide ? { width: `${splitPercent}%` } : { height: `${splitPercent}%` }}
+              >
+                {pinnedPaneNode}
+              </div>
+            </>
+          )}
+
+        {/* Frei verschiebbares schwebendes Fenster innerhalb des Tabs */}
+        {pinnedPageIndex !== null && pinnedDockPosition === 'floating' && (
+          <div
+            className="absolute z-[25] resize overflow-hidden rounded-xl"
+            style={{
+              left: floatingPos.x,
+              top: floatingPos.y,
+              width: 420,
+              height: 400,
+              minWidth: 280,
+              minHeight: 220,
+              maxWidth: 'calc(100% - 16px)',
+              maxHeight: 'calc(100% - 16px)',
+            }}
+          >
+            {pinnedPaneNode}
           </div>
         )}
-
-        {/* Haupt-Scrollbereich */}
-        <div
-          ref={scrollRef}
-          onScroll={handleScroll}
-          onMouseUp={handleMouseUp}
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) {
-              setActiveHighlightPopover(null);
-            }
-          }}
-          className="flex-1 min-h-0 overflow-auto p-4 sm:p-5 space-y-4"
-        >
-          {pageNumbers.map((pageNum) => (
-            <LazyPdfPage
-              key={pageNum}
-              pdfDoc={pdfDoc}
-              pageNumber={pageNum}
-              scale={scale}
-              defaultWidthPt={baseSizePt.w}
-              defaultHeightPt={baseSizePt.h}
-              theme={theme}
-              interactionMode={interactionMode}
-              pageHighlights={highlightsByPage.get(pageNum - 1) || []}
-              pageSnapshots={snapshotsByPage.get(pageNum - 1) || []}
-              pulsedHighlightId={pulsedHighlightId}
-              scrollRootRef={scrollRef}
-              onHighlightClick={handleHighlightClick}
-              onSnapshotCreated={onCreateSnapshot}
-            />
-          ))}
-        </div>
 
         {/* Kontext-Popover bei neuer Textauswahl */}
         {selectionDraft && (
@@ -732,7 +869,7 @@ export const NotesLazyPdfReader = React.forwardRef<
           >
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-slate-800">
-                Auswahl · S. {selectionDraft.pageIndex + 1}
+                Auswahl · {formatPageRef(selectionDraft.pageIndex, pageLabels)}
               </span>
               <button
                 type="button"
@@ -819,7 +956,7 @@ export const NotesLazyPdfReader = React.forwardRef<
           >
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-slate-800">
-                Markierung · S. {activeHighlight.pageIndex + 1}
+                Markierung · {formatPageRef(activeHighlight.pageIndex, pageLabels)}
               </span>
               <button
                 type="button"
@@ -928,7 +1065,7 @@ export const NotesLazyPdfReader = React.forwardRef<
             className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-lg hover:bg-blue-700 transition-colors"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Zurück zu Seite {returnPageIndex + 1}</span>
+            <span>Zurück zu Seite {formatPageLabel(returnPageIndex, pageLabels)}</span>
           </button>
         )}
       </div>

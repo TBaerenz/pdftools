@@ -33,7 +33,6 @@ import type {
   CompanionArrowLink,
   PdfNotesHighlight,
   PdfNotesMetadata,
-  PdfNotesMode,
   PdfNotesOutlineItem,
   PdfNotesProjectData,
   PdfNotesReaderTheme,
@@ -69,6 +68,7 @@ import {
 import {
   extractHashtagsFromHtml,
   extractLinkedHighlightIdsFromHtml,
+  mergeLegacyPageNotesIntoDocument,
 } from './notesEditorHelpers';
 import {
   buildPdfTextIndex,
@@ -80,6 +80,19 @@ import {
 import { buildMarkdownExport } from './notesMarkdownExport';
 import { exportNotesPdfBytes } from './notesPdfExport';
 import { getSemanticColorPreset, SEMANTIC_COLOR_PRESETS } from './constants';
+import {
+  detectBookSpreads,
+  splitBookSpreadsPdfBytes,
+  type SpreadDetectionResult,
+} from './bookSpreadSplitter';
+import {
+  buildOffsetPageLabels,
+  extractPrintedPageLabels,
+  findPageIndexByLabel,
+  formatPageLabel,
+  formatPageRef,
+  type PageLabelSource,
+} from './pageLabels';
 
 const EMPTY_METADATA: PdfNotesMetadata = {
   title: '',
@@ -91,12 +104,14 @@ const EMPTY_METADATA: PdfNotesMetadata = {
 
 function formatCitation(
   pageIndex: number,
-  metadata: PdfNotesMetadata
+  metadata: PdfNotesMetadata,
+  pageLabels?: string[]
 ): string {
   const shortAuthor = metadata.authors.split(',')[0]?.split(';')[0]?.trim();
+  const ref = formatPageRef(pageIndex, pageLabels);
   return shortAuthor
-    ? `(${shortAuthor}${metadata.year ? ` ${metadata.year}` : ''}, S. ${pageIndex + 1})`
-    : `(S. ${pageIndex + 1})`;
+    ? `(${shortAuthor}${metadata.year ? ` ${metadata.year}` : ''}, ${ref})`
+    : `(${ref})`;
 }
 
 export const PdfNotesWorkspace: React.FC = () => {
@@ -120,13 +135,21 @@ export const PdfNotesWorkspace: React.FC = () => {
     Partial<Record<PdfNotesSemanticColorId, string>>
   >({});
   const [documentHtml, setDocumentHtml] = useState('');
-  const [pageNotesHtml, setPageNotesHtml] = useState<string[]>([]);
-  const [notesMode, setNotesMode] = useState<PdfNotesMode>('document');
   const [arrows, setArrows] = useState<CompanionArrowLink[]>([]);
   const [arrowsEnabled, setArrowsEnabled] = useState(false);
   const [projectLoadVersion, setProjectLoadVersion] = useState(0);
+  // Gedruckte Buch-Seitenzahlen & automatische Doppelseiten-Teilung
+  const [pageLabels, setPageLabels] = useState<string[]>([]);
+  const [pageLabelSource, setPageLabelSource] = useState<PageLabelSource>('index');
+  const [pageNumberOffset, setPageNumberOffset] = useState<number>(0);
+  const [detectedPageLabels, setDetectedPageLabels] = useState<string[]>([]);
+  const [detectedPageLabelSource, setDetectedPageLabelSource] = useState<PageLabelSource>('index');
+  const [detectedPageOffset, setDetectedPageOffset] = useState<number>(0);
+  const [spreadsSplit, setSpreadsSplit] = useState(false);
+  const [originalPdfBytes, setOriginalPdfBytes] = useState<Uint8Array | null>(null);
+  const [lastSpreadDetection, setLastSpreadDetection] = useState<SpreadDetectionResult | null>(null);
 
-  // Live-Pfeil-Zeichnung (nur im Seiten-Sync-Modus)
+  // Live-Pfeil-Zeichnung (optional)
   const [dragArrowPreview, setDragArrowPreview] = useState<{
     x1: number;
     y1: number;
@@ -193,9 +216,22 @@ export const PdfNotesWorkspace: React.FC = () => {
     };
   }, [setActiveEngine]);
 
+  // Globales Farbschema (Hell / Sepia / Dunkel) nur solange der Nutzer in PDF Notes ist
   useEffect(() => {
-    setPageInput(String(currentPageIndex + 1));
-  }, [currentPageIndex]);
+    const root = document.documentElement;
+    if (readerTheme === 'light') {
+      delete root.dataset.notesTheme;
+    } else {
+      root.dataset.notesTheme = readerTheme;
+    }
+    return () => {
+      delete root.dataset.notesTheme;
+    };
+  }, [readerTheme]);
+
+  useEffect(() => {
+    setPageInput(formatPageLabel(currentPageIndex, pageLabels));
+  }, [currentPageIndex, pageLabels]);
 
   useEffect(() => {
     if (!exportMenuOpen) return;
@@ -209,17 +245,65 @@ export const PdfNotesWorkspace: React.FC = () => {
   }, [exportMenuOpen]);
 
   const openPdfFromBytes = useCallback(
-    async (bytes: Uint8Array, fileName: string, restored?: PdfNotesProjectData) => {
+    async (
+      bytes: Uint8Array,
+      fileName: string,
+      restored?: PdfNotesProjectData,
+      options?: { skipAutoSpreadSplit?: boolean; originalBytesForToggle?: Uint8Array | null }
+    ) => {
       setIsLoadingPdf(true);
       setErrorMsg(null);
       try {
-        const doc = await loadPdfDocument(bytes);
-        const [extractedOutline, extractedMeta] = await Promise.all([
+        let activeBytes = bytes;
+        let didSplitSpreads = Boolean(restored?.spreadsSplit);
+        let keptOriginalBytes: Uint8Array | null =
+          options?.originalBytesForToggle ?? null;
+        let doc = await loadPdfDocument(activeBytes);
+        let detection: SpreadDetectionResult | null = null;
+
+        // Automatische Erkennung & Teilung von Buch-Doppelseiten (nur beim frischen Öffnen)
+        if (!restored && !options?.skipAutoSpreadSplit) {
+          detection = await detectBookSpreads(doc);
+          if (detection.hasSpreads) {
+            const origCount = doc.numPages;
+            const splitBytes = await splitBookSpreadsPdfBytes(
+              activeBytes,
+              detection.spreadFlags
+            );
+            keptOriginalBytes = activeBytes;
+            activeBytes = splitBytes;
+            didSplitSpreads = true;
+            doc = await loadPdfDocument(activeBytes);
+            showToast(
+              `Doppelseiten automatisch geteilt (${origCount} → ${doc.numPages} Einzelseiten)`
+            );
+          }
+        }
+
+        const [extractedOutline, extractedMeta, detectedLabels] = await Promise.all([
           extractPdfOutline(doc),
           restored ? Promise.resolve(restored.metadata) : extractPdfInitialMetadata(doc),
+          extractPrintedPageLabels(doc),
         ]);
 
-        setPdfBytes(bytes);
+        setDetectedPageLabels(detectedLabels.labels);
+        setDetectedPageLabelSource(detectedLabels.source);
+        setDetectedPageOffset(detectedLabels.detectedOffset);
+        setOriginalPdfBytes(keptOriginalBytes);
+        setSpreadsSplit(didSplitSpreads);
+        setLastSpreadDetection(detection);
+
+        if (restored?.pageLabels && restored.pageLabels.length === doc.numPages) {
+          setPageLabels(restored.pageLabels);
+          setPageLabelSource('manual');
+          setPageNumberOffset(restored.pageNumberOffset ?? 0);
+        } else {
+          setPageLabels(detectedLabels.labels);
+          setPageLabelSource(detectedLabels.source);
+          setPageNumberOffset(detectedLabels.detectedOffset);
+        }
+
+        setPdfBytes(activeBytes);
         setPdfFileName(fileName);
         setPdfDoc(doc);
         setOutline(extractedOutline);
@@ -235,21 +319,24 @@ export const PdfNotesWorkspace: React.FC = () => {
         );
 
         if (restored) {
+          const activeLabels =
+            restored.pageLabels && restored.pageLabels.length === doc.numPages
+              ? restored.pageLabels
+              : detectedLabels.labels;
           setProjectId(restored.id);
           setHighlights(restored.highlights);
           setSnapshots(restored.snapshots);
           setCustomColorLabels(restored.customColorLabels || {});
-          setDocumentHtml(restored.documentHtml);
-          setPageNotesHtml(
-            restored.pageNotesHtml.length === doc.numPages
-              ? restored.pageNotesHtml
-              : Array.from({ length: doc.numPages }, (_, i) => restored.pageNotesHtml[i] || '')
+          const mergedHtml = mergeLegacyPageNotesIntoDocument(
+            restored.documentHtml,
+            restored.pageNotesHtml,
+            activeLabels
           );
-          setNotesMode(restored.notesMode);
+          setDocumentHtml(mergedHtml);
           setReaderTheme(restored.readerTheme);
           const loadedArrows = Array.isArray(restored.arrows) ? restored.arrows : [];
           setArrows(loadedArrows);
-          if (loadedArrows.length > 0 && restored.notesMode === 'page-sync') {
+          if (loadedArrows.length > 0) {
             setArrowsEnabled(true);
           }
           const startPage = Math.max(0, Math.min(doc.numPages - 1, restored.lastPageIndex || 0));
@@ -261,8 +348,6 @@ export const PdfNotesWorkspace: React.FC = () => {
           setSnapshots([]);
           setCustomColorLabels({});
           setDocumentHtml('');
-          setPageNotesHtml(Array.from({ length: doc.numPages }, () => ''));
-          setNotesMode('document');
           setArrows([]);
           setArrowsEnabled(false);
           setCurrentPageIndex(0);
@@ -274,7 +359,7 @@ export const PdfNotesWorkspace: React.FC = () => {
         setIndexProgress(null);
         setProjectLoadVersion((v) => v + 1);
 
-        addProcessedBytes(bytes.byteLength);
+        addProcessedBytes(activeBytes.byteLength);
       } catch (err) {
         setErrorMsg(
           err instanceof Error
@@ -285,7 +370,7 @@ export const PdfNotesWorkspace: React.FC = () => {
         setIsLoadingPdf(false);
       }
     },
-    [addProcessedBytes]
+    [addProcessedBytes, showToast]
   );
 
   const handleFilesSelected = async (files: File[]) => {
@@ -308,16 +393,19 @@ export const PdfNotesWorkspace: React.FC = () => {
       pdfFileName,
       pdfBytes: copy.buffer,
       metadata,
-      notesMode,
+      notesMode: 'document',
       readerTheme,
       documentHtml,
-      pageNotesHtml,
+      pageNotesHtml: [],
       highlights,
       snapshots,
       arrows,
       customColorLabels:
         Object.keys(customColorLabels).length > 0 ? customColorLabels : undefined,
       lastPageIndex: currentPageIndex,
+      pageLabels: pageLabels.length > 0 ? pageLabels : undefined,
+      pageNumberOffset,
+      spreadsSplit,
     };
   };
 
@@ -358,15 +446,15 @@ export const PdfNotesWorkspace: React.FC = () => {
   const handleQuoteHighlight = useCallback(
     (hl: PdfNotesHighlight) => {
       setRightOpen(true);
-      const cite = formatCitation(hl.pageIndex, metadata);
+      const cite = formatCitation(hl.pageIndex, metadata, pageLabels);
       const roleLabel =
         customColorLabels?.[hl.colorId] || getSemanticColorPreset(hl.colorId).defaultLabel;
       window.setTimeout(() => {
         editorRef.current?.insertQuote(hl, cite, roleLabel);
       }, 30);
-      showToast(`Zitat von Seite ${hl.pageIndex + 1} eingefügt`);
+      showToast(`Zitat von ${formatPageRef(hl.pageIndex, pageLabels)} eingefügt`);
     },
-    [metadata, customColorLabels, showToast]
+    [metadata, customColorLabels, pageLabels, showToast]
   );
 
   const handleCreateHighlight = useCallback(
@@ -374,18 +462,20 @@ export const PdfNotesWorkspace: React.FC = () => {
       setHighlights((prev) => [...prev, hl]);
       if (sendAsQuote) {
         setRightOpen(true);
-        const cite = formatCitation(hl.pageIndex, metadata);
+        const cite = formatCitation(hl.pageIndex, metadata, pageLabels);
         const roleLabel =
           customColorLabels?.[hl.colorId] || getSemanticColorPreset(hl.colorId).defaultLabel;
         window.setTimeout(() => {
           editorRef.current?.insertQuote(hl, cite, roleLabel);
         }, 30);
-        showToast(`Markiert & als Zitat (S. ${hl.pageIndex + 1}) übernommen`);
+        showToast(
+          `Markiert & als Zitat (${formatPageRef(hl.pageIndex, pageLabels)}) übernommen`
+        );
       } else {
-        showToast(`Textstelle auf Seite ${hl.pageIndex + 1} markiert`);
+        showToast(`Textstelle auf ${formatPageRef(hl.pageIndex, pageLabels)} markiert`);
       }
     },
-    [metadata, customColorLabels, showToast]
+    [metadata, customColorLabels, pageLabels, showToast]
   );
 
   const handleUpdateHighlight = useCallback(
@@ -412,10 +502,48 @@ export const PdfNotesWorkspace: React.FC = () => {
       }, 30);
       setInteractionMode('select');
       setSidebarTab('annotations');
-      showToast(`Snapshot von Seite ${snap.pageIndex + 1} eingebettet`);
+      showToast(`Snapshot von ${formatPageRef(snap.pageIndex, pageLabels)} eingebettet`);
     },
-    [showToast]
+    [pageLabels, showToast]
   );
+
+  const handleApplyBookPageOffset = useCallback(
+    (anchorPageIndex: number, printedNumber: number) => {
+      if (!pdfDoc) return;
+      const { labels, offset } = buildOffsetPageLabels(
+        pdfDoc.numPages,
+        anchorPageIndex,
+        printedNumber
+      );
+      setPageLabels(labels);
+      setPageLabelSource('manual');
+      setPageNumberOffset(offset);
+      editorRef.current?.syncDeepLinkLabels(labels);
+      showToast(`Buch-Seitenzahlen angepasst (PDF-S. ${anchorPageIndex + 1} = S. ${printedNumber})`);
+    },
+    [pdfDoc, showToast]
+  );
+
+  const handleResetPageLabels = useCallback(() => {
+    setPageLabels(detectedPageLabels);
+    setPageLabelSource(detectedPageLabelSource);
+    setPageNumberOffset(detectedPageOffset);
+    editorRef.current?.syncDeepLinkLabels(detectedPageLabels);
+    showToast('Erkannte Seitenzahlen wiederhergestellt');
+  }, [detectedPageLabels, detectedPageLabelSource, detectedPageOffset, showToast]);
+
+  const handleToggleSplitSpreads = useCallback(async () => {
+    if (!originalPdfBytes) return;
+    if (spreadsSplit) {
+      await openPdfFromBytes(originalPdfBytes, pdfFileName, undefined, {
+        skipAutoSpreadSplit: true,
+        originalBytesForToggle: originalPdfBytes,
+      });
+      showToast('Originale Doppelseiten wiederhergestellt');
+    } else if (lastSpreadDetection?.hasSpreads) {
+      await openPdfFromBytes(originalPdfBytes, pdfFileName);
+    }
+  }, [originalPdfBytes, spreadsSplit, openPdfFromBytes, pdfFileName, lastSpreadDetection, showToast]);
 
   const handleDeleteSnapshot = useCallback(
     (id: string) => {
@@ -431,14 +559,6 @@ export const PdfNotesWorkspace: React.FC = () => {
     },
     []
   );
-
-  const handlePageNoteHtmlChange = useCallback((pageIdx: number, html: string) => {
-    setPageNotesHtml((prev) => {
-      const next = [...prev];
-      next[pageIdx] = html;
-      return next;
-    });
-  }, []);
 
   const handleJumpToDeepLink = useCallback(
     (payload: DeepLinkJumpPayload) => {
@@ -457,23 +577,17 @@ export const PdfNotesWorkspace: React.FC = () => {
   const handleJumpToNoteForHighlight = useCallback(
     (highlightId: string) => {
       setRightOpen(true);
-      if (notesMode === 'page-sync') {
-        const hl = highlights.find((h) => h.id === highlightId);
-        if (hl && hl.pageIndex !== currentPageIndex) {
-          setCurrentPageIndex(hl.pageIndex);
-        }
-      }
       window.setTimeout(() => {
         const found = editorRef.current?.scrollToHighlightLink(highlightId);
         if (!found) {
-          showToast('Diese Markierung ist im aktuellen Notizbereich nicht verlinkt');
+          showToast('Diese Markierung ist im Notizdokument nicht verlinkt');
         }
       }, 60);
     },
-    [notesMode, highlights, currentPageIndex, showToast]
+    [showToast]
   );
 
-  // Pfeil aus Notiz-Anker auf eine PDF-Stelle ziehen (nur im Seiten-Sync-Modus)
+  // Pfeil aus Notiz-Anker auf eine PDF-Stelle ziehen
   const handleStartArrowDrag = useCallback((info: NotesStartArrowDragInfo) => {
     const ws = workspaceRef.current;
     if (!ws) return;
@@ -525,9 +639,9 @@ export const PdfNotesWorkspace: React.FC = () => {
     window.addEventListener('pointerup', onUp);
   }, [showToast]);
 
-  // SVG-Pfeilkoordinaten im Seiten-Sync-Modus aktualisieren
+  // SVG-Pfeilkoordinaten aktualisieren
   useEffect(() => {
-    if (!arrowsEnabled || notesMode !== 'page-sync' || arrows.length === 0 || !rightOpen) {
+    if (!arrowsEnabled || arrows.length === 0 || !rightOpen) {
       setArrowCoords([]);
       return;
     }
@@ -556,7 +670,7 @@ export const PdfNotesWorkspace: React.FC = () => {
       });
     }
     setArrowCoords(nextCoords);
-  }, [arrowsEnabled, notesMode, arrows, rightOpen, currentPageIndex, leftWidth, rightWidth, scale, arrowTick, leftOpen]);
+  }, [arrowsEnabled, arrows, rightOpen, currentPageIndex, leftWidth, rightWidth, scale, arrowTick, leftOpen]);
 
   // Alle bekannten #Tags (aus Markierungen, Snapshots & Notizen) für Auto-Vervollständigung
   const availableTags = useMemo(() => {
@@ -564,21 +678,15 @@ export const PdfNotesWorkspace: React.FC = () => {
     for (const h of highlights) for (const t of h.tags) set.add(t);
     for (const s of snapshots) for (const t of s.tags) set.add(t);
     for (const t of extractHashtagsFromHtml(documentHtml)) set.add(t);
-    for (const html of pageNotesHtml) {
-      for (const t of extractHashtagsFromHtml(html)) set.add(t);
-    }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'de'));
-  }, [highlights, snapshots, documentHtml, pageNotesHtml]);
+  }, [highlights, snapshots, documentHtml]);
 
   // Alle im Notizdokument verlinkten highlightIds (für bidirektionales Springen)
   const linkedHighlightIds = useMemo(() => {
     const combined = new Set<string>();
     extractLinkedHighlightIdsFromHtml(documentHtml).forEach((id) => combined.add(id));
-    for (const html of pageNotesHtml) {
-      extractLinkedHighlightIdsFromHtml(html).forEach((id) => combined.add(id));
-    }
     return combined;
-  }, [documentHtml, pageNotesHtml]);
+  }, [documentHtml]);
 
   // Lokalen PDF-Volltext-Index aufbauen (lazy beim Öffnen des Suche-Tabs oder Klick)
   const triggerIndexPdf = useCallback(async () => {
@@ -616,7 +724,8 @@ export const PdfNotesWorkspace: React.FC = () => {
         highlights,
         snapshots,
         documentHtml,
-        pageNotesHtml,
+        pageNotesHtml: [],
+        pageLabels,
       }),
     [
       searchQuery,
@@ -625,7 +734,7 @@ export const PdfNotesWorkspace: React.FC = () => {
       highlights,
       snapshots,
       documentHtml,
-      pageNotesHtml,
+      pageLabels,
     ]
   );
 
@@ -646,7 +755,7 @@ export const PdfNotesWorkspace: React.FC = () => {
       }
       if (res.source === 'notes') {
         setRightOpen(true);
-        if (typeof res.pageIndex === 'number' && notesMode === 'page-sync') {
+        if (typeof res.pageIndex === 'number') {
           readerRef.current?.jumpToPage(res.pageIndex, true);
         }
         return;
@@ -655,7 +764,7 @@ export const PdfNotesWorkspace: React.FC = () => {
         readerRef.current?.jumpToPage(res.pageIndex, true);
       }
     },
-    [highlights, notesMode]
+    [highlights]
   );
 
   // Markdown-Export (.md)
@@ -667,10 +776,11 @@ export const PdfNotesWorkspace: React.FC = () => {
           pdfFileName,
           metadata,
           documentHtml,
-          pageNotesHtml,
+          pageNotesHtml: [],
           highlights,
           snapshots,
           customColorLabels,
+          pageLabels,
         },
         { includeInlineImages }
       );
@@ -680,7 +790,7 @@ export const PdfNotesWorkspace: React.FC = () => {
       setExportMenuOpen(false);
       showToast('Markdown-Export heruntergeladen');
     },
-    [pdfFileName, metadata, documentHtml, pageNotesHtml, highlights, snapshots, customColorLabels, showToast]
+    [pdfFileName, metadata, documentHtml, highlights, snapshots, customColorLabels, pageLabels, showToast]
   );
 
   // Standardkonformer PDF-Export (.pdf)
@@ -698,10 +808,11 @@ export const PdfNotesWorkspace: React.FC = () => {
             pdfFileName,
             metadata,
             documentHtml,
-            pageNotesHtml,
+            pageNotesHtml: [],
             highlights,
             snapshots,
             customColorLabels,
+            pageLabels,
           },
           { includeAppendix }
         );
@@ -728,10 +839,10 @@ export const PdfNotesWorkspace: React.FC = () => {
       pdfFileName,
       metadata,
       documentHtml,
-      pageNotesHtml,
       highlights,
       snapshots,
       customColorLabels,
+      pageLabels,
       showToast,
     ]
   );
@@ -779,12 +890,12 @@ export const PdfNotesWorkspace: React.FC = () => {
   const handlePageInputSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!pdfDoc) return;
-    const parsed = parseInt(pageInput, 10);
-    if (!Number.isFinite(parsed)) {
-      setPageInput(String(currentPageIndex + 1));
+    const targetIdx = findPageIndexByLabel(pageInput, pageLabels, pdfDoc.numPages);
+    if (targetIdx === null) {
+      setPageInput(formatPageLabel(currentPageIndex, pageLabels));
       return;
     }
-    handleJumpToPage(Math.max(0, Math.min(pdfDoc.numPages - 1, parsed - 1)));
+    handleJumpToPage(targetIdx);
   };
 
   const projectControls = (
@@ -1200,15 +1311,34 @@ export const PdfNotesWorkspace: React.FC = () => {
                   ? 'border-blue-400 bg-blue-50 text-blue-800'
                   : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
               }`}
-              title="Aktuelle PDF-Seite oben anheften (Split-View für Literaturverzeichnis, Abbildungen oder Tabellen)"
+              title="Aktuelle PDF-Seite anheften (positionierbar im Tab oder in neuem Tab öffenbar)"
             >
               <Pin className="h-3.5 w-3.5" />
               <span>
                 {pinnedPageIndex !== null
-                  ? `Oben: S. ${pinnedPageIndex + 1} (lösen)`
-                  : 'Seite oben anheften'}
+                  ? `Angeheftet: ${formatPageRef(pinnedPageIndex, pageLabels)} (lösen)`
+                  : 'Seite anheften'}
               </span>
             </button>
+
+            {originalPdfBytes && (
+              <button
+                type="button"
+                onClick={handleToggleSplitSpreads}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  spreadsSplit
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                }`}
+                title={
+                  spreadsSplit
+                    ? 'Buch-Doppelseiten wurden automatisch geteilt. Klicken, um das Original anzuzeigen.'
+                    : 'Erkannte Doppelseiten wieder in Einzelseiten teilen'
+                }
+              >
+                <span>{spreadsSplit ? 'Einzelseiten aktiv (Original)' : 'Doppelseiten teilen'}</span>
+              </button>
+            )}
           </div>
 
           {/* Semantische Standard-Markerfarbe */}
@@ -1260,6 +1390,7 @@ export const PdfNotesWorkspace: React.FC = () => {
                 onTabChange={setSidebarTab}
                 outline={outline}
                 pageCount={pdfDoc.numPages}
+                pageLabels={pageLabels}
                 currentPageIndex={currentPageIndex}
                 onJumpToPage={handleJumpToPage}
                 onJumpToHighlight={handleJumpToHighlight}
@@ -1294,6 +1425,7 @@ export const PdfNotesWorkspace: React.FC = () => {
                 onTabChange={setSidebarTab}
                 outline={outline}
                 pageCount={pdfDoc.numPages}
+                pageLabels={pageLabels}
                 currentPageIndex={currentPageIndex}
                 onJumpToPage={(idx) => {
                   handleJumpToPage(idx);
@@ -1347,14 +1479,24 @@ export const PdfNotesWorkspace: React.FC = () => {
             <span className="truncate font-medium" title={pdfFileName}>
               {metadata.title || pdfFileName}
             </span>
-            <span className="font-mono text-[10px] text-slate-400 shrink-0">
-              S. {currentPageIndex + 1}/{pdfDoc.numPages} · {highlights.length} Mark. ·{' '}
-              {snapshots.length} Snap.
-            </span>
+            <button
+              type="button"
+              onClick={() => setMetadataModalOpen(true)}
+              className="font-mono text-[10px] text-slate-500 hover:text-blue-700 shrink-0 cursor-pointer"
+              title="Buch-Seitenzahlen oder Metadaten anpassen"
+            >
+              {formatPageRef(currentPageIndex, pageLabels)}
+              {formatPageLabel(currentPageIndex, pageLabels) !== String(currentPageIndex + 1)
+                ? ` (PDF ${currentPageIndex + 1})`
+                : ''}
+              /{pdfDoc.numPages} · {highlights.length} Mark. · {snapshots.length} Snap.
+            </button>
           </div>
           <NotesLazyPdfReader
             ref={readerRef}
             pdfDoc={pdfDoc}
+            pdfBytes={pdfBytes}
+            pageLabels={pageLabels}
             scale={scale}
             theme={readerTheme}
             interactionMode={interactionMode}
@@ -1375,6 +1517,7 @@ export const PdfNotesWorkspace: React.FC = () => {
             linkedHighlightIds={linkedHighlightIds}
             onJumpToNoteForHighlight={handleJumpToNoteForHighlight}
             onScrollNotify={() => setArrowTick((t) => t + 1)}
+            onNotify={showToast}
           />
         </div>
 
@@ -1404,68 +1547,37 @@ export const PdfNotesWorkspace: React.FC = () => {
                   <span>Notizen</span>
                 </div>
 
-                <div className="flex items-center gap-1.5">
-                  <div
-                    className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]"
-                    role="group"
-                    aria-label="Notizmodus"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setNotesMode('document')}
-                      className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
-                        notesMode === 'document'
-                          ? 'bg-white text-blue-800 shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Gesamtdokument
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setNotesMode('page-sync')}
-                      className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
-                        notesMode === 'page-sync'
-                          ? 'bg-white text-blue-800 shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Seiten-Sync
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setRightOpen(false)}
-                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 md:hidden"
-                    aria-label="Notizbereich schließen"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setRightOpen(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 md:hidden"
+                  aria-label="Notizbereich schließen"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
 
               <NotesRichEditorPane
                 ref={editorRef}
-                notesMode={notesMode}
                 currentPageIndex={currentPageIndex}
+                pageCount={pdfDoc.numPages}
+                pageLabels={pageLabels}
                 documentHtml={documentHtml}
-                pageNotesHtml={pageNotesHtml}
                 loadVersion={projectLoadVersion}
                 availableTags={availableTags}
                 arrowsEnabled={arrowsEnabled}
                 onToggleArrows={() => setArrowsEnabled((v) => !v)}
                 onDocumentHtmlChange={setDocumentHtml}
-                onPageNoteHtmlChange={handlePageNoteHtmlChange}
                 onJumpToDeepLink={handleJumpToDeepLink}
                 onStartArrowDrag={handleStartArrowDrag}
                 onEditorScroll={() => setArrowTick((t) => t + 1)}
+                onNotify={showToast}
               />
             </aside>
           </>
         )}
 
-        {/* Optionale SVG-Verbindungspfeile (nur im Seiten-Sync-Modus) */}
+        {/* Optionale SVG-Verbindungspfeile */}
         {(arrowCoords.length > 0 || dragArrowPreview) && (
           <svg
             className="pointer-events-none absolute inset-0 z-20 h-full w-full overflow-visible"
@@ -1531,6 +1643,11 @@ export const PdfNotesWorkspace: React.FC = () => {
       <NotesMetadataModal
         open={metadataModalOpen}
         metadata={metadata}
+        currentPageIndex={currentPageIndex}
+        currentPageLabel={formatPageLabel(currentPageIndex, pageLabels)}
+        pageLabelSource={pageLabelSource}
+        onApplyBookPageOffset={handleApplyBookPageOffset}
+        onResetPageLabels={handleResetPageLabels}
         onSave={setMetadata}
         onClose={() => setMetadataModalOpen(false)}
       />

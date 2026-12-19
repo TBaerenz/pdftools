@@ -6,7 +6,12 @@ import type {
   PdfShapeKind,
   PdfTextBoxAnnotation,
 } from '../../types/tools';
-import { loadPdfDocument, renderPageToCanvas } from '../../utils/pdfJsHelper';
+import {
+  cancelCanvasRender,
+  isRenderingCancelledError,
+  loadPdfDocument,
+  renderPageToCanvas,
+} from '../../utils/pdfJsHelper';
 
 interface PdfEditPageCanvasProps {
   pdfDoc: Awaited<ReturnType<typeof loadPdfDocument>>;
@@ -418,17 +423,24 @@ export const PdfEditPageCanvas: React.FC<PdfEditPageCanvasProps> = ({
   } | null>(null);
 
   useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
     let cancelled = false;
     (async () => {
-      if (!canvasRef.current) return;
-      const info = await renderPageToCanvas(pdfDoc, pageIndex + 1, canvasRef.current, zoom);
-      if (!cancelled) {
-        setPageSizePt(info);
-        onPageRendered?.();
+      try {
+        const info = await renderPageToCanvas(pdfDoc, pageIndex + 1, canvas, zoom, () => cancelled);
+        if (!cancelled) {
+          setPageSizePt(info);
+          onPageRendered?.();
+        }
+      } catch (err) {
+        if (cancelled || isRenderingCancelledError(err)) return;
+        console.warn(`[PDF Editor] Seite ${pageIndex + 1} konnte nicht gerendert werden:`, err);
       }
     })();
     return () => {
       cancelled = true;
+      cancelCanvasRender(canvas);
     };
   }, [pdfDoc, pageIndex, zoom, onPageRendered]);
 

@@ -1,6 +1,7 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { PdfNotesHighlight, PdfNotesSnapshot } from '../../types/tools';
 import { extractHashtagsFromHtml } from './notesEditorHelpers';
+import { formatPageRef } from './pageLabels';
 
 export interface IndexedPdfPage {
   pageIndex: number; // 0-basiert
@@ -59,10 +60,17 @@ export async function buildPdfTextIndex(
   for (let i = 1; i <= total; i++) {
     if (shouldCancel?.()) break;
     const page = await pdfDoc.getPage(i);
+    const vp = page.getViewport({ scale: 1 });
     const content = await page.getTextContent();
     const parts: string[] = [];
     for (const item of content.items) {
       if ('str' in item && item.str) {
+        const tx = item.transform;
+        const [vx, vy] = vp.convertToViewportPoint(tx[4], tx[5]);
+        // Text außerhalb einer CropBox (z. B. nach Doppelseiten-Teilung) ausschließen
+        if (vx < -10 || vx > vp.width + 10 || vy < -10 || vy > vp.height + 10) {
+          continue;
+        }
         parts.push(item.str);
       }
     }
@@ -87,6 +95,7 @@ export function runCombinedNotesSearch(params: {
   snapshots: PdfNotesSnapshot[];
   documentHtml: string;
   pageNotesHtml: string[];
+  pageLabels?: string[];
   maxPdfResults?: number;
 }): NotesSearchResult[] {
   const rawQuery = params.query.trim();
@@ -133,7 +142,7 @@ export function runCombinedNotesSearch(params: {
         results.push({
           id: `hl_${hl.id}`,
           source: 'highlights',
-          title: `Markierung · S. ${hl.pageIndex + 1}`,
+          title: `Markierung · ${formatPageRef(hl.pageIndex, params.pageLabels)}`,
           snippet: buildSnippet(hay, qNormalized),
           matchTerm: qNormalized,
           pageIndex: hl.pageIndex,
@@ -162,7 +171,7 @@ export function runCombinedNotesSearch(params: {
         results.push({
           id: `note_page_${pageIdx}`,
           source: 'notes',
-          title: `Notiz · Seite ${pageIdx + 1}`,
+          title: `Notiz · ${formatPageRef(pageIdx, params.pageLabels)}`,
           snippet: buildSnippet(plain, qNormalized),
           matchTerm: qNormalized,
           pageIndex: pageIdx,
@@ -188,7 +197,7 @@ export function runCombinedNotesSearch(params: {
         results.push({
           id: `pdf_${page.pageIndex}_${hitIdx}`,
           source: 'pdf',
-          title: `PDF · Seite ${page.pageIndex + 1}`,
+          title: `PDF · ${formatPageRef(page.pageIndex, params.pageLabels)}`,
           snippet: `${prefix}${page.text.slice(start, end).trim()}${suffix}`,
           matchTerm: qNormalized,
           pageIndex: page.pageIndex,

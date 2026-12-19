@@ -65,7 +65,7 @@ export const DeepLinkExtension = Node.create({
         'data-deep-link': 'true',
         class: 'notes-deep-link-pill',
         contenteditable: 'false',
-        title: `Zu Seite ${pageNum} im PDF springen`,
+        title: `Zu ${text} im PDF springen`,
       }),
       `[${text}]`,
     ];

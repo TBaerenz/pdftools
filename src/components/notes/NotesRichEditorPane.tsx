@@ -26,6 +26,7 @@ import {
   Quote,
   Sigma,
   Tag,
+  Trash2,
   Underline as UnderlineIcon,
 } from 'lucide-react';
 import { AnchorMark } from '../editor/AnchorMarkExtension';
@@ -35,13 +36,19 @@ import { SnapshotImageExtension } from './extensions/SnapshotImageExtension';
 import { FormulaBlockExtension } from './extensions/FormulaBlockExtension';
 import { CollapsibleHeadingExtension } from './extensions/CollapsibleHeadingExtension';
 import { ensureHtmlContent } from './notesEditorHelpers';
+import {
+  findPageIndexByLabel,
+  formatPageLabel,
+  formatPageRef,
+  parseTypedPageReference,
+} from './pageLabels';
 import type {
   PdfNotesHighlight,
-  PdfNotesMode,
   PdfNotesSnapshot,
 } from '../../types/tools';
 
 const MATH_SYMBOLS = ['α', 'β', 'γ', 'λ', 'μ', 'σ', '∑', '∫', '√', '≈', '≠', '≤', '≥', '±', '→', '∈', '∀', '∃'];
+const PAGE_SECTION_COLORS = ['#2563eb', '#0d9488', '#6366f1', '#d97706', '#7c3aed'];
 
 export interface DeepLinkJumpPayload {
   pageIndex: number;
@@ -65,6 +72,7 @@ export interface NotesRichEditorHandle {
   ) => void;
   insertSnapshot: (snapshot: PdfNotesSnapshot) => void;
   insertPageLink: (pageIndex: number) => void;
+  syncDeepLinkLabels: (nextLabels: string[]) => void;
   scrollToHighlightLink: (highlightId: string) => boolean;
   getAnchorElement: (anchorId: string) => HTMLElement | null;
   removeAnchorMarkById: (anchorId: string) => void;
@@ -79,20 +87,41 @@ interface TagSuggestState {
   activeIdx: number;
 }
 
+interface DeepLinkEditState {
+  pos: number;
+  nodeSize: number;
+  originalPageIndex: number;
+  pageInput: string;
+  labelInput: string;
+  customLabelTouched: boolean;
+  top: number;
+  left: number;
+  error: string | null;
+}
+
+interface PageSectionBar {
+  key: string;
+  pageIndex: number;
+  label: string;
+  top: number;
+  height: number;
+  color: string;
+}
+
 interface NotesRichEditorPaneProps {
-  notesMode: PdfNotesMode;
   currentPageIndex: number;
+  pageCount?: number;
+  pageLabels?: string[];
   documentHtml: string;
-  pageNotesHtml: string[];
   loadVersion: number;
   availableTags: string[];
   arrowsEnabled: boolean;
   onToggleArrows?: () => void;
   onDocumentHtmlChange: (html: string) => void;
-  onPageNoteHtmlChange: (pageIndex: number, html: string) => void;
   onJumpToDeepLink: (payload: DeepLinkJumpPayload) => void;
   onStartArrowDrag?: (info: NotesStartArrowDragInfo) => void;
   onEditorScroll?: () => void;
+  onNotify?: (message: string) => void;
 }
 
 export const NotesRichEditorPane = React.forwardRef<
@@ -101,41 +130,64 @@ export const NotesRichEditorPane = React.forwardRef<
 >(
   (
     {
-      notesMode,
       currentPageIndex,
+      pageCount,
+      pageLabels,
       documentHtml,
-      pageNotesHtml,
       loadVersion,
       availableTags,
       arrowsEnabled,
       onToggleArrows,
       onDocumentHtmlChange,
-      onPageNoteHtmlChange,
       onJumpToDeepLink,
       onStartArrowDrag,
       onEditorScroll,
+      onNotify,
     },
     ref
   ) => {
     const scrollWrapperRef = useRef<HTMLDivElement | null>(null);
+    const linkEditPopoverRef = useRef<HTMLFormElement | null>(null);
     const [symbolPaletteOpen, setSymbolPaletteOpen] = useState(false);
     const [tagSuggest, setTagSuggest] = useState<TagSuggestState | null>(null);
+    const [lineButtonTop, setLineButtonTop] = useState<number | null>(null);
+    const [isGutterFlashing, setIsGutterFlashing] = useState(false);
+    const [pageSections, setPageSections] = useState<PageSectionBar[]>([]);
+    const [deepLinkEdit, setDeepLinkEdit] = useState<DeepLinkEditState | null>(null);
 
-    const modeRef = useRef<PdfNotesMode>(notesMode);
     const pageIndexRef = useRef<number>(currentPageIndex);
+    const pageCountRef = useRef<number | undefined>(pageCount);
+    const pageLabelsRef = useRef<string[] | undefined>(pageLabels);
     const onDocChangeRef = useRef(onDocumentHtmlChange);
-    const onPageChangeRef = useRef(onPageNoteHtmlChange);
     const onJumpRef = useRef(onJumpToDeepLink);
+    const onNotifyRef = useRef(onNotify);
     const availableTagsRef = useRef(availableTags);
 
     useEffect(() => {
-      modeRef.current = notesMode;
       pageIndexRef.current = currentPageIndex;
+      pageCountRef.current = pageCount;
+      pageLabelsRef.current = pageLabels;
       onDocChangeRef.current = onDocumentHtmlChange;
-      onPageChangeRef.current = onPageNoteHtmlChange;
       onJumpRef.current = onJumpToDeepLink;
+      onNotifyRef.current = onNotify;
       availableTagsRef.current = availableTags;
     });
+
+    // Blinkt einmal auf, sobald der Nutzer die PDF-Seite wechselt
+    const prevPageForFlashRef = useRef<number>(currentPageIndex);
+    useEffect(() => {
+      if (prevPageForFlashRef.current !== currentPageIndex) {
+        prevPageForFlashRef.current = currentPageIndex;
+        setIsGutterFlashing(false);
+        const raf = window.requestAnimationFrame(() => {
+          setIsGutterFlashing(true);
+        });
+        return () => window.cancelAnimationFrame(raf);
+      }
+      return undefined;
+    }, [currentPageIndex]);
+
+    const currentPageRefLabel = formatPageRef(currentPageIndex, pageLabels);
 
     const filteredTags = tagSuggest
       ? availableTags.filter((t) =>
@@ -151,15 +203,18 @@ export const NotesRichEditorPane = React.forwardRef<
     }, [tagSuggest, filteredTags]);
 
     const applyContentValue = useCallback((html: string) => {
-      if (modeRef.current === 'document') {
-        onDocChangeRef.current(html);
-      } else {
-        onPageChangeRef.current(pageIndexRef.current, html);
-      }
+      onDocChangeRef.current(html);
     }, []);
 
-    const activeRawHtml =
-      notesMode === 'document' ? documentHtml : pageNotesHtml[currentPageIndex] || '';
+    const resolveTotalPages = useCallback(() => {
+      if (typeof pageCountRef.current === 'number' && pageCountRef.current > 0) {
+        return pageCountRef.current;
+      }
+      if (pageLabelsRef.current && pageLabelsRef.current.length > 0) {
+        return pageLabelsRef.current.length;
+      }
+      return 1;
+    }, []);
 
     const editor = useEditor({
       extensions: [
@@ -180,10 +235,38 @@ export const NotesRichEditorPane = React.forwardRef<
             'Notizen mit Markdown (#, ##, - , > , **fett**), #Tags oder Zitaten aus dem PDF erstellen…',
         }),
       ],
-      content: ensureHtmlContent(activeRawHtml),
+      content: ensureHtmlContent(documentHtml),
       editorProps: {
         attributes: {
-          class: 'notes-tiptap-editor min-h-[300px] px-4 py-3',
+          class: 'notes-tiptap-editor min-h-[300px] pl-12 pr-4 py-3',
+        },
+        handleTextInput: (view, from, to, text) => {
+          if (from !== to || !/^[\s,;:\]).]$/.test(text)) return false;
+          const { state } = view;
+          const $pos = state.doc.resolve(from);
+          if ($pos.parent.type.name === 'formulaBlock' || $pos.parent.type.name === 'codeBlock') {
+            return false;
+          }
+          const textBefore = $pos.parent.textBetween(0, $pos.parentOffset, '\n', '\0');
+          const totalPages =
+            typeof pageCountRef.current === 'number' && pageCountRef.current > 0
+              ? pageCountRef.current
+              : pageLabelsRef.current?.length || 1;
+          const match = parseTypedPageReference(textBefore, pageLabelsRef.current, totalPages);
+          if (!match) return false;
+
+          const deepLinkType = state.schema.nodes.deepLink;
+          if (!deepLinkType) return false;
+
+          const replaceFrom = from - match.matchedText.length;
+          const node = deepLinkType.create({
+            pageIndex: match.pageIndex,
+            label: match.label,
+          });
+          let tr = state.tr.replaceWith(replaceFrom, from, node);
+          tr = tr.insertText(text);
+          view.dispatch(tr);
+          return true;
         },
         handleDOMEvents: {
           click: (_view, event) => {
@@ -198,6 +281,80 @@ export const NotesRichEditorPane = React.forwardRef<
             if (Number.isFinite(pIdx)) {
               onJumpRef.current({ pageIndex: pIdx, highlightId, snapshotId });
             }
+            return true;
+          },
+          contextmenu: (view, event) => {
+            const target = event.target as HTMLElement | null;
+            const pill = target?.closest('[data-deep-link]') as HTMLElement | null;
+            if (!pill) return false;
+            event.preventDefault();
+            event.stopPropagation();
+
+            let foundPos = -1;
+            let foundNodeSize = 0;
+            let foundAttrs: Record<string, unknown> | null = null;
+            const docSize = view.state.doc.content.size;
+
+            try {
+              const domPos = view.posAtDOM(pill, 0);
+              for (const c of [domPos, domPos - 1, domPos + 1]) {
+                if (c < 0 || c > docSize) continue;
+                const n = view.state.doc.nodeAt(c);
+                if (n && n.type.name === 'deepLink') {
+                  foundPos = c;
+                  foundNodeSize = n.nodeSize;
+                  foundAttrs = n.attrs;
+                  break;
+                }
+              }
+            } catch {
+              // Fallback über Koordinaten
+            }
+
+            if (foundPos < 0) {
+              const coordsPos = view.posAtCoords({ left: event.clientX, top: event.clientY });
+              if (coordsPos) {
+                for (const c of [coordsPos.pos, coordsPos.pos - 1, coordsPos.pos + 1]) {
+                  if (c < 0 || c > docSize) continue;
+                  const n = view.state.doc.nodeAt(c);
+                  if (n && n.type.name === 'deepLink') {
+                    foundPos = c;
+                    foundNodeSize = n.nodeSize;
+                    foundAttrs = n.attrs;
+                    break;
+                  }
+                }
+              }
+            }
+
+            if (foundPos < 0 || !foundAttrs) return false;
+
+            const wrapper = scrollWrapperRef.current;
+            const pillRect = pill.getBoundingClientRect();
+            const wrapperRect = wrapper?.getBoundingClientRect();
+            const top = wrapper && wrapperRect
+              ? Math.max(8, pillRect.bottom - wrapperRect.top + wrapper.scrollTop + 6)
+              : 16;
+            const left = wrapper && wrapperRect
+              ? Math.max(8, Math.min(Math.max(8, wrapperRect.width - 268), pillRect.left - wrapperRect.left))
+              : 16;
+
+            const pIdx = Number(foundAttrs.pageIndex) || 0;
+            const currentLabel = String(
+              foundAttrs.label || formatPageRef(pIdx, pageLabelsRef.current)
+            );
+            setTagSuggest(null);
+            setDeepLinkEdit({
+              pos: foundPos,
+              nodeSize: foundNodeSize,
+              originalPageIndex: pIdx,
+              pageInput: formatPageLabel(pIdx, pageLabelsRef.current),
+              labelInput: currentLabel,
+              customLabelTouched: false,
+              top,
+              left,
+              error: null,
+            });
             return true;
           },
           keydown: (view, event) => {
@@ -241,6 +398,89 @@ export const NotesRichEditorPane = React.forwardRef<
                 setTagSuggest(null);
                 return true;
               }
+            }
+
+            // Backspace direkt hinter einem Seitenverweis löscht zuerst den gesamten Verweis
+            if (event.key === 'Backspace') {
+              const { selection } = view.state;
+              if (selection.empty) {
+                const { $from } = selection;
+                const nodeBefore = $from.nodeBefore;
+                if (nodeBefore && nodeBefore.type.name === 'deepLink') {
+                  event.preventDefault();
+                  const from = $from.pos - nodeBefore.nodeSize;
+                  view.dispatch(view.state.tr.delete(from, $from.pos));
+                  return true;
+                }
+              }
+            }
+
+            // Entfernen direkt vor einem Seitenverweis löscht ebenfalls zuerst den gesamten Verweis
+            if (event.key === 'Delete') {
+              const { selection } = view.state;
+              if (selection.empty) {
+                const { $from } = selection;
+                const nodeAfter = $from.nodeAfter;
+                if (nodeAfter && nodeAfter.type.name === 'deepLink') {
+                  event.preventDefault();
+                  view.dispatch(view.state.tr.delete($from.pos, $from.pos + nodeAfter.nodeSize));
+                  return true;
+                }
+              }
+            }
+
+            // Enter direkt nach getipptem S.143 wandelt vor dem Zeilenumbruch automatisch um
+            if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+              const { selection } = view.state;
+              if (selection.empty) {
+                const { $from } = selection;
+                if (
+                  $from.parent.type.name !== 'formulaBlock' &&
+                  $from.parent.type.name !== 'codeBlock'
+                ) {
+                  const textBefore = $from.parent.textBetween(0, $from.parentOffset, '\n', '\0');
+                  const totalPages =
+                    typeof pageCountRef.current === 'number' && pageCountRef.current > 0
+                      ? pageCountRef.current
+                      : pageLabelsRef.current?.length || 1;
+                  const match = parseTypedPageReference(
+                    textBefore,
+                    pageLabelsRef.current,
+                    totalPages
+                  );
+                  const deepLinkType = view.state.schema.nodes.deepLink;
+                  if (match && deepLinkType) {
+                    const replaceFrom = $from.pos - match.matchedText.length;
+                    const node = deepLinkType.create({
+                      pageIndex: match.pageIndex,
+                      label: match.label,
+                    });
+                    view.dispatch(view.state.tr.replaceWith(replaceFrom, $from.pos, node));
+                  }
+                }
+              }
+            }
+
+            // Tastenkombination Strg+Alt+P / Cmd+Option+P: Seitenverweis zur aktuellen Buchseite einfügen
+            if (
+              (event.ctrlKey || event.metaKey) &&
+              event.altKey &&
+              (event.code === 'KeyP' || event.key.toLowerCase() === 'p')
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+              const ed = editorRef.current;
+              const pIdx = pageIndexRef.current;
+              const refLabel = formatPageRef(pIdx, pageLabelsRef.current);
+              if (ed) {
+                ed.chain()
+                  .focus()
+                  .insertDeepLink({ pageIndex: pIdx, label: refLabel })
+                  .insertContent(' ')
+                  .run();
+                onNotifyRef.current?.(`Seitenverweis [${refLabel}] eingefügt`);
+              }
+              return true;
             }
 
             // Tab / Shift+Tab zum Ein-/Ausrücken von Listenpunkten
@@ -311,21 +551,192 @@ export const NotesRichEditorPane = React.forwardRef<
       editorRef.current = editor;
     }, [editor]);
 
-    // Synchronisiere Editor-Inhalt beim Wechsel zwischen Gesamtdokument/Seiten-Sync, Seitenwechsel oder Projekt-Laden
-    const prevSyncKeyRef = useRef<string>(`${loadVersion}|${notesMode}|${currentPageIndex}`);
+    // Position des kleinen Seitenverweis-Buttons am Anfang der aktiven Zeile nachführen
+    const updateLineGutterPosition = useCallback(() => {
+      const ed = editorRef.current;
+      const wrapper = scrollWrapperRef.current;
+      if (!ed || !wrapper || ed.isDestroyed) return;
+      try {
+        const { from } = ed.state.selection;
+        const coords = ed.view.coordsAtPos(from);
+        const wrapperRect = wrapper.getBoundingClientRect();
+        const top = coords.top - wrapperRect.top + wrapper.scrollTop + Math.max(0, (coords.bottom - coords.top - 22) / 2);
+        setLineButtonTop(Math.max(8, top));
+      } catch {
+        // Fallback: ausblenden bis Fokus steht
+      }
+    }, []);
+
+    // Vertikale Seitenzuweisungs-Linien anhand aller [data-deep-link] Anker im Editor berechnen
+    const updatePageSections = useCallback(() => {
+      const ed = editorRef.current;
+      const wrapper = scrollWrapperRef.current;
+      if (!ed || !wrapper || ed.isDestroyed) return;
+      const dom = ed.view.dom as HTMLElement;
+      const wrapperRect = wrapper.getBoundingClientRect();
+      const editorRect = dom.getBoundingClientRect();
+      const pills = Array.from(
+        dom.querySelectorAll<HTMLElement>('[data-deep-link]')
+      );
+
+      if (pills.length === 0) {
+        setPageSections([]);
+        return;
+      }
+
+      const anchors: { pageIndex: number; label: string; top: number }[] = [];
+      for (const pill of pills) {
+        const pIdx = Number(pill.getAttribute('data-page-index'));
+        if (!Number.isFinite(pIdx)) continue;
+        const rect = pill.getBoundingClientRect();
+        if (rect.height === 0 && rect.width === 0) continue;
+        const top = rect.top - wrapperRect.top + wrapper.scrollTop;
+        const label =
+          pill.getAttribute('data-label') || formatPageRef(pIdx, pageLabelsRef.current);
+
+        // Direkt aufeinanderfolgende Verweise auf dieselbe Seite zusammenfassen
+        const last = anchors[anchors.length - 1];
+        if (last && last.pageIndex === pIdx) continue;
+        anchors.push({ pageIndex: pIdx, label, top });
+      }
+
+      if (anchors.length === 0) {
+        setPageSections([]);
+        return;
+      }
+
+      const editorBottom = Math.max(
+        editorRect.bottom - wrapperRect.top + wrapper.scrollTop - 10,
+        anchors[anchors.length - 1].top + 24
+      );
+
+      const bars: PageSectionBar[] = anchors.map((anchor, idx) => {
+        const nextTop = idx < anchors.length - 1 ? anchors[idx + 1].top - 3 : editorBottom;
+        const height = Math.max(18, nextTop - anchor.top);
+        return {
+          key: `sec_${idx}_${anchor.pageIndex}_${Math.round(anchor.top)}`,
+          pageIndex: anchor.pageIndex,
+          label: anchor.label,
+          top: Math.max(4, anchor.top),
+          height,
+          color: PAGE_SECTION_COLORS[idx % PAGE_SECTION_COLORS.length],
+        };
+      });
+      setPageSections(bars);
+    }, []);
+
     useEffect(() => {
       if (!editor) return;
-      const syncKey =
-        notesMode === 'document'
-          ? `${loadVersion}|document`
-          : `${loadVersion}|page-sync|${currentPageIndex}`;
-      if (syncKey !== prevSyncKeyRef.current) {
-        prevSyncKeyRef.current = syncKey;
-        const nextHtml = ensureHtmlContent(activeRawHtml);
-        editor.commands.setContent(nextHtml, { emitUpdate: false });
-        setTagSuggest(null);
+      updateLineGutterPosition();
+      updatePageSections();
+      const handleSync = () => {
+        updateLineGutterPosition();
+        updatePageSections();
+      };
+      editor.on('selectionUpdate', handleSync);
+      editor.on('update', handleSync);
+      editor.on('focus', handleSync);
+      window.addEventListener('resize', handleSync);
+
+      let ro: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== 'undefined') {
+        ro = new ResizeObserver(handleSync);
+        ro.observe(editor.view.dom);
+        if (scrollWrapperRef.current) ro.observe(scrollWrapperRef.current);
       }
-    }, [editor, loadVersion, notesMode, currentPageIndex, activeRawHtml]);
+      return () => {
+        editor.off('selectionUpdate', handleSync);
+        editor.off('update', handleSync);
+        editor.off('focus', handleSync);
+        window.removeEventListener('resize', handleSync);
+        ro?.disconnect();
+      };
+    }, [editor, updateLineGutterPosition, updatePageSections]);
+
+    // Synchronisiere Editor-Inhalt beim Laden eines Projekts
+    const prevLoadVersionRef = useRef<number>(loadVersion);
+    useEffect(() => {
+      if (!editor) return;
+      if (loadVersion !== prevLoadVersionRef.current) {
+        prevLoadVersionRef.current = loadVersion;
+        editor.commands.setContent(ensureHtmlContent(documentHtml), { emitUpdate: false });
+        setTagSuggest(null);
+        window.requestAnimationFrame(updatePageSections);
+      }
+    }, [editor, loadVersion, documentHtml, updatePageSections]);
+
+    // Schließt Seitenverweis-Bearbeitungs-Popover bei Escape oder Außenklick
+    useEffect(() => {
+      if (!deepLinkEdit) return;
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setDeepLinkEdit(null);
+      };
+      const onMouseDown = (e: MouseEvent) => {
+        if (
+          linkEditPopoverRef.current &&
+          !linkEditPopoverRef.current.contains(e.target as Node)
+        ) {
+          setDeepLinkEdit(null);
+        }
+      };
+      document.addEventListener('keydown', onKey);
+      document.addEventListener('mousedown', onMouseDown);
+      return () => {
+        document.removeEventListener('keydown', onKey);
+        document.removeEventListener('mousedown', onMouseDown);
+      };
+    }, [deepLinkEdit]);
+
+    const resolveEditPageCount = () => resolveTotalPages();
+
+    const handleSaveDeepLinkEdit = (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!editor || !deepLinkEdit) return;
+      const total = resolveEditPageCount();
+      const targetIdx = findPageIndexByLabel(
+        deepLinkEdit.pageInput,
+        pageLabelsRef.current,
+        total
+      );
+      if (targetIdx === null) {
+        setDeepLinkEdit((prev) =>
+          prev ? { ...prev, error: 'Bitte gültige Seitenzahl eingeben (z. B. 14 oder iv).' } : null
+        );
+        return;
+      }
+      const node = editor.state.doc.nodeAt(deepLinkEdit.pos);
+      if (!node || node.type.name !== 'deepLink') {
+        setDeepLinkEdit(null);
+        return;
+      }
+      const nextLabel =
+        deepLinkEdit.labelInput.trim() || formatPageRef(targetIdx, pageLabelsRef.current);
+      const pageChanged = targetIdx !== deepLinkEdit.originalPageIndex;
+      const nextAttrs = {
+        ...node.attrs,
+        pageIndex: targetIdx,
+        label: nextLabel,
+        highlightId: pageChanged ? null : node.attrs.highlightId,
+        snapshotId: pageChanged ? null : node.attrs.snapshotId,
+      };
+      const tr = editor.state.tr.setNodeMarkup(deepLinkEdit.pos, undefined, nextAttrs);
+      editor.view.dispatch(tr);
+      applyContentValue(editor.isEmpty ? '' : editor.getHTML());
+      setDeepLinkEdit(null);
+      onNotifyRef.current?.(`Seitenverweis aktualisiert: [${nextLabel}]`);
+    };
+
+    const handleDeleteDeepLinkEdit = () => {
+      if (!editor || !deepLinkEdit) return;
+      const node = editor.state.doc.nodeAt(deepLinkEdit.pos);
+      if (node && node.type.name === 'deepLink') {
+        const tr = editor.state.tr.delete(deepLinkEdit.pos, deepLinkEdit.pos + node.nodeSize);
+        editor.view.dispatch(tr);
+        applyContentValue(editor.isEmpty ? '' : editor.getHTML());
+        onNotifyRef.current?.('Seitenverweis entfernt');
+      }
+      setDeepLinkEdit(null);
+    };
 
     const applyTagSuggestion = (tag: string) => {
       if (!editor || !tagSuggest) return;
@@ -385,7 +796,7 @@ export const NotesRichEditorPane = React.forwardRef<
     useImperativeHandle(ref, () => ({
       insertQuote: (highlight, citationText, roleLabel) => {
         if (!editor) return;
-        const pageNum = highlight.pageIndex + 1;
+        const refLabel = formatPageRef(highlight.pageIndex, pageLabelsRef.current);
         const metaParagraphContent: unknown[] = [
           { type: 'text', text: `${citationText} · ${roleLabel} ` },
           {
@@ -393,7 +804,7 @@ export const NotesRichEditorPane = React.forwardRef<
             attrs: {
               pageIndex: highlight.pageIndex,
               highlightId: highlight.id,
-              label: `S. ${pageNum}`,
+              label: refLabel,
             },
           },
         ];
@@ -439,6 +850,7 @@ export const NotesRichEditorPane = React.forwardRef<
       },
       insertSnapshot: (snapshot) => {
         if (!editor) return;
+        const refLabel = formatPageRef(snapshot.pageIndex, pageLabelsRef.current);
         editor
           .chain()
           .focus('end')
@@ -446,18 +858,38 @@ export const NotesRichEditorPane = React.forwardRef<
             snapshotId: snapshot.id,
             pageIndex: snapshot.pageIndex,
             src: snapshot.imageDataUrl,
-            caption: snapshot.caption || `Abbildung / Bereich (S. ${snapshot.pageIndex + 1})`,
+            caption: snapshot.caption || `Abbildung / Bereich (${refLabel})`,
           })
           .run();
       },
       insertPageLink: (pageIndex) => {
         if (!editor) return;
+        const refLabel = formatPageRef(pageIndex, pageLabelsRef.current);
         editor
           .chain()
           .focus()
-          .insertDeepLink({ pageIndex, label: `S. ${pageIndex + 1}` })
+          .insertDeepLink({ pageIndex, label: refLabel })
           .insertContent(' ')
           .run();
+      },
+      syncDeepLinkLabels: (nextLabels) => {
+        if (!editor) return;
+        const { state, view } = editor;
+        let tr = state.tr;
+        state.doc.descendants((node, pos) => {
+          if (node.type.name === 'deepLink') {
+            const pIdx = Number(node.attrs.pageIndex);
+            if (!Number.isFinite(pIdx)) return;
+            const nextLabel = formatPageRef(pIdx, nextLabels);
+            if (node.attrs.label !== nextLabel) {
+              tr = tr.setNodeMarkup(pos, undefined, { ...node.attrs, label: nextLabel });
+            }
+          }
+        });
+        if (tr.docChanged) {
+          view.dispatch(tr);
+          applyContentValue(editor.isEmpty ? '' : editor.getHTML());
+        }
       },
       scrollToHighlightLink: (highlightId) => {
         const wrapper = scrollWrapperRef.current;
@@ -649,25 +1081,26 @@ export const NotesRichEditorPane = React.forwardRef<
 
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
               editor
                 ?.chain()
                 .focus()
                 .insertDeepLink({
                   pageIndex: currentPageIndex,
-                  label: `S. ${currentPageIndex + 1}`,
+                  label: currentPageRefLabel,
                 })
                 .insertContent(' ')
-                .run()
-            }
+                .run();
+              onNotify?.(`Seitenverweis [${currentPageRefLabel}] eingefügt`);
+            }}
             className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-mono font-semibold text-blue-800 hover:bg-blue-100"
-            title={`Klickbare Sprungmarke zu Seite ${currentPageIndex + 1} einfügen`}
+            title="Strg + Alt + P"
           >
             <Link2 className="h-3 w-3" />
-            <span>[S. {currentPageIndex + 1}]</span>
+            <span>[{currentPageRefLabel}]</span>
           </button>
 
-          {notesMode === 'page-sync' && onToggleArrows && (
+          {onToggleArrows && (
             <button
               type="button"
               onClick={onToggleArrows}
@@ -676,14 +1109,14 @@ export const NotesRichEditorPane = React.forwardRef<
                   ? 'border-slate-900 bg-slate-900 text-white'
                   : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
               }`}
-              title="Visuelle Verbindungspfeile im Seiten-Sync-Modus ein- oder ausblenden"
+              title="Visuelle Verbindungspfeile zur aktuellen PDF-Seite ein- oder ausblenden"
             >
               <ArrowRight className="h-3 w-3" />
               <span>Pfeile</span>
             </button>
           )}
 
-          {notesMode === 'page-sync' && arrowsEnabled && onStartArrowDrag && (
+          {arrowsEnabled && onStartArrowDrag && (
             <button
               type="button"
               onPointerDown={triggerArrowFromSelection}
@@ -698,10 +1131,8 @@ export const NotesRichEditorPane = React.forwardRef<
 
         {/* Kontextzeile */}
         <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-white px-3.5 py-1 text-[10px] text-slate-500 shrink-0">
-          <span>
-            {notesMode === 'document'
-              ? 'Gesamtdokument · Überschriften per ▾/▸ einklappbar · # für Tags'
-              : `Seiten-Sync · Notizen zu Seite ${currentPageIndex + 1}`}
+          <span className="truncate">
+            Tippe <span className="font-mono">S.14</span> für Auto-Verweis · Rechtsklick bearbeitet · Strg + Alt + P
           </span>
           {availableTags.length > 0 && (
             <span className="inline-flex items-center gap-1 font-mono text-slate-400">
@@ -714,9 +1145,67 @@ export const NotesRichEditorPane = React.forwardRef<
         {/* Scrollbarer Editor-Bereich */}
         <div
           ref={scrollWrapperRef}
-          onScroll={onEditorScroll}
+          onScroll={() => {
+            updateLineGutterPosition();
+            onEditorScroll?.();
+          }}
           className="relative flex-1 min-h-0 overflow-y-auto bg-white"
         >
+          {/* Vertikale Seitenzuweisungs-Linien neben den Zeilen */}
+          {pageSections.map((sec) => {
+            const isActive = sec.pageIndex === currentPageIndex;
+            return (
+              <button
+                key={sec.key}
+                type="button"
+                onClick={() => onJumpRef.current({ pageIndex: sec.pageIndex })}
+                style={{
+                  top: sec.top,
+                  height: sec.height,
+                  backgroundColor: sec.color,
+                  width: isActive ? 3.5 : 2,
+                  opacity: isActive ? 0.95 : 0.45,
+                }}
+                className="absolute left-1.5 z-10 rounded-full transition-all hover:opacity-100 hover:w-[4px] cursor-pointer border-0 p-0"
+                title={`Zugewiesen zu ${sec.label} (klicken zum Springen)`}
+                aria-label={`Notizabschnitt für ${sec.label} öffnen`}
+              />
+            );
+          })}
+
+          {/* Kleiner Seitenverweis-Button direkt am Anfang der aktiven Zeile (fügt ohne Rückfrage ein) */}
+          {lineButtonTop !== null && (
+            <div
+              className="absolute left-[13px] z-20 flex items-start"
+              style={{ top: lineButtonTop }}
+            >
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onAnimationEnd={() => setIsGutterFlashing(false)}
+                onClick={() => {
+                  editor
+                    ?.chain()
+                    .focus()
+                    .insertDeepLink({
+                      pageIndex: currentPageIndex,
+                      label: currentPageRefLabel,
+                    })
+                    .insertContent(' ')
+                    .run();
+                  onNotify?.(`Seitenverweis [${currentPageRefLabel}] eingefügt`);
+                }}
+                className={`flex h-5 w-5 items-center justify-center rounded border text-blue-700 transition-colors cursor-pointer border-slate-200 bg-slate-50/90 opacity-65 hover:opacity-100 hover:border-blue-300 hover:bg-blue-50 ${
+                  isGutterFlashing ? 'notes-gutter-btn-flash border-blue-500 bg-blue-100 opacity-100' : ''
+                }`}
+                title="Strg + Alt + P"
+                aria-label="Seitenverweis einfügen (Strg + Alt + P)"
+              >
+                <Link2 className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+
           <EditorContent editor={editor} />
 
           {/* #Tag Auto-Vervollständigung */}
@@ -749,6 +1238,112 @@ export const NotesRichEditorPane = React.forwardRef<
                 </button>
               ))}
             </div>
+          )}
+
+          {/* Rechtsklick-Popover zum Bearbeiten oder Entfernen eines Seitenverweises */}
+          {deepLinkEdit && (
+            <form
+              ref={linkEditPopoverRef}
+              onSubmit={handleSaveDeepLinkEdit}
+              style={{ top: deepLinkEdit.top, left: deepLinkEdit.left }}
+              className="absolute z-50 w-64 rounded-xl border border-slate-200 bg-white p-3 shadow-2xl space-y-2.5 text-xs"
+              role="dialog"
+              aria-label="Seitenverweis bearbeiten"
+              onContextMenu={(e) => e.preventDefault()}
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
+                <span className="font-semibold text-slate-900">Seitenverweis bearbeiten</span>
+                <button
+                  type="button"
+                  onClick={() => setDeepLinkEdit(null)}
+                  className="rounded px-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  aria-label="Schließen"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-slate-600">
+                  Ziel-Buchseite (z. B. 14 oder iv)
+                </span>
+                <input
+                  type="text"
+                  autoFocus
+                  value={deepLinkEdit.pageInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const resolved = findPageIndexByLabel(
+                      val,
+                      pageLabelsRef.current,
+                      resolveEditPageCount()
+                    );
+                    setDeepLinkEdit((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            pageInput: val,
+                            error: null,
+                            labelInput:
+                              !prev.customLabelTouched && resolved !== null
+                                ? formatPageRef(resolved, pageLabelsRef.current)
+                                : prev.labelInput,
+                          }
+                        : null
+                    );
+                  }}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-slate-600">Anzeigetext</span>
+                <input
+                  type="text"
+                  value={deepLinkEdit.labelInput}
+                  onChange={(e) =>
+                    setDeepLinkEdit((prev) =>
+                      prev
+                        ? { ...prev, labelInput: e.target.value, customLabelTouched: true }
+                        : null
+                    )
+                  }
+                  placeholder="z. B. S. 14"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                />
+              </label>
+
+              {deepLinkEdit.error && (
+                <p className="text-[11px] font-medium text-rose-700">{deepLinkEdit.error}</p>
+              )}
+
+              <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={handleDeleteDeepLinkEdit}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                  title="Seitenverweis entfernen"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>Entfernen</span>
+                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setDeepLinkEdit(null)}
+                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                  >
+                    Abbrechen
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800"
+                  >
+                    Übernehmen
+                  </button>
+                </div>
+              </div>
+            </form>
           )}
         </div>
       </div>

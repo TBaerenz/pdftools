@@ -217,5 +217,8 @@ export interface PdfNotesProjectData {
   arrows: CompanionArrowLink[];
   customColorLabels?: Partial<Record<PdfNotesSemanticColorId, string>>;
   lastPageIndex?: number;
+  pageLabels?: string[];
+  pageNumberOffset?: number;
+  spreadsSplit?: boolean;
 }
 

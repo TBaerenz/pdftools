@@ -6,6 +6,7 @@ import type {
 } from '../../types/tools';
 import { getSemanticColorPreset } from './constants';
 import { extractHashtagsFromHtml } from './notesEditorHelpers';
+import { formatPageLabel, formatPageRef } from './pageLabels';
 
 function decodeEntities(text: string): string {
   return text
@@ -135,11 +136,16 @@ function escapeYaml(value: string): string {
   return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-function formatCitationShort(pageIndex: number, meta: PdfNotesMetadata): string {
+function formatCitationShort(
+  pageIndex: number,
+  meta: PdfNotesMetadata,
+  pageLabels?: string[]
+): string {
   const shortAuthor = meta.authors.split(',')[0]?.split(';')[0]?.trim();
+  const ref = formatPageRef(pageIndex, pageLabels);
   return shortAuthor
-    ? `(${shortAuthor}${meta.year ? ` ${meta.year}` : ''}, S. ${pageIndex + 1})`
-    : `(S. ${pageIndex + 1})`;
+    ? `(${shortAuthor}${meta.year ? ` ${meta.year}` : ''}, ${ref})`
+    : `(${ref})`;
 }
 
 export function buildMarkdownExport(
@@ -152,10 +158,11 @@ export function buildMarkdownExport(
     | 'highlights'
     | 'snapshots'
     | 'customColorLabels'
+    | 'pageLabels'
   >,
   options?: { includeInlineImages?: boolean }
 ): string {
-  const { metadata, pdfFileName, documentHtml, pageNotesHtml, highlights, snapshots, customColorLabels } =
+  const { metadata, pdfFileName, documentHtml, pageNotesHtml, highlights, snapshots, customColorLabels, pageLabels } =
     project;
   const includeImages = options?.includeInlineImages ?? false;
 
@@ -216,7 +223,7 @@ export function buildMarkdownExport(
     lines.push('## Seitenbezogene Notizen');
     lines.push('');
     for (const entry of nonEmptyPageNotes) {
-      lines.push(`### Seite ${entry.idx + 1}`);
+      lines.push(`### Seite ${formatPageLabel(entry.idx, pageLabels)}`);
       lines.push('');
       lines.push(entry.md);
       lines.push('');
@@ -238,14 +245,14 @@ export function buildMarkdownExport(
     }
 
     for (const [pageIdx, list] of byPage.entries()) {
-      lines.push(`### Seite ${pageIdx + 1}`);
+      lines.push(`### Seite ${formatPageLabel(pageIdx, pageLabels)}`);
       lines.push('');
       for (const hl of list) {
         const label =
           customColorLabels?.[hl.colorId as PdfNotesSemanticColorId] ||
           getSemanticColorPreset(hl.colorId).defaultLabel;
         lines.push(`> „${hl.text}“`);
-        lines.push(`> — *${label}* ${formatCitationShort(pageIdx, metadata)}`);
+        lines.push(`> — *${label}* ${formatCitationShort(pageIdx, metadata, pageLabels)}`);
         if (hl.comment) {
           lines.push('');
           lines.push(`**Kommentar:** ${hl.comment}`);
@@ -264,12 +271,13 @@ export function buildMarkdownExport(
     lines.push('## Snapshots (Abbildungen / Formeln)');
     lines.push('');
     for (const snap of [...snapshots].sort((a, b) => a.pageIndex - b.pageIndex)) {
-      const cap = snap.caption || `Snapshot (S. ${snap.pageIndex + 1})`;
+      const ref = formatPageRef(snap.pageIndex, pageLabels);
+      const cap = snap.caption || `Snapshot (${ref})`;
       if (includeImages && snap.imageDataUrl) {
-        lines.push(`### ${cap} [S. ${snap.pageIndex + 1}]`);
+        lines.push(`### ${cap} [${ref}]`);
         lines.push(`![${cap}](${snap.imageDataUrl})`);
       } else {
-        lines.push(`- **[S. ${snap.pageIndex + 1}]** ${cap}`);
+        lines.push(`- **[${ref}]** ${cap}`);
       }
       lines.push('');
     }

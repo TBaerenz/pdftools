@@ -14,6 +14,7 @@ import type {
 } from '../../types/tools';
 import { getSemanticColorPreset } from './constants';
 import { htmlNotesToMarkdown } from './notesMarkdownExport';
+import { formatPageLabel, formatPageRef } from './pageLabels';
 
 const HIGHLIGHT_RGB: Record<PdfNotesSemanticColorId, [number, number, number]> = {
   yellow: [0.98, 0.8, 0.08],
@@ -88,6 +89,7 @@ export async function exportNotesPdfBytes(
     | 'highlights'
     | 'snapshots'
     | 'customColorLabels'
+    | 'pageLabels'
   >,
   options: { includeAppendix: boolean }
 ): Promise<Uint8Array> {
@@ -262,7 +264,7 @@ export async function exportNotesPdfBytes(
     if (nonEmptyPageNotes.length > 0) {
       drawHeading('Seitenbezogene Notizen', 13);
       for (const entry of nonEmptyPageNotes) {
-        drawHeading(`Seite ${entry.idx + 1}`, 10.5);
+        drawHeading(`Seite ${formatPageLabel(entry.idx, project.pageLabels)}`, 10.5);
         for (const rawLine of entry.md.split('\n')) {
           const line = rawLine.trim();
           if (!line) {
@@ -289,7 +291,11 @@ export async function exportNotesPdfBytes(
           project.customColorLabels?.[hl.colorId] ||
           getSemanticColorPreset(hl.colorId).defaultLabel;
         const c = HIGHLIGHT_RGB[hl.colorId] || HIGHLIGHT_RGB.yellow;
-        drawParagraph(`[S. ${hl.pageIndex + 1} · ${label}]`, 9, rgb(c[0] * 0.7, c[1] * 0.7, c[2] * 0.7));
+        drawParagraph(
+          `[${formatPageRef(hl.pageIndex, project.pageLabels)} · ${label}]`,
+          9,
+          rgb(c[0] * 0.7, c[1] * 0.7, c[2] * 0.7)
+        );
         drawParagraph(`"${hl.text}"`, 9.5, rgb(0.12, 0.16, 0.24), 10);
         if (hl.comment) {
           drawParagraph(`Kommentar: ${hl.comment}`, 9, rgb(0.35, 0.42, 0.52), 10);
@@ -313,7 +319,11 @@ export async function exportNotesPdfBytes(
           const drawW = embedded.width * scaleFactor;
           const drawH = embedded.height * scaleFactor;
           ensureSpace(drawH + 28);
-          drawParagraph(`[S. ${snap.pageIndex + 1}] ${snap.caption || 'Snapshot'}`, 9, rgb(0.1, 0.35, 0.55));
+          drawParagraph(
+            `[${formatPageRef(snap.pageIndex, project.pageLabels)}] ${snap.caption || 'Snapshot'}`,
+            9,
+            rgb(0.1, 0.35, 0.55)
+          );
           curPage.drawImage(embedded, {
             x: MARGIN,
             y: y - drawH,

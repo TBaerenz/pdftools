@@ -14,8 +14,59 @@ export interface RenderedPageInfo {
   heightPt: number;
 }
 
+const MAX_CANVAS_PIXELS = 16_777_216; // 16 MP Sicherheitslimit (verhindert stille leere Canvas)
+const MAX_CANVAS_SIDE = 8192;
+
+const activeRenderTasks = new WeakMap<HTMLCanvasElement, pdfjsLib.RenderTask>();
+const textLayerGenerations = new WeakMap<HTMLDivElement, number>();
+
+function getPdfJsAssetBaseUrl(): string {
+  const base =
+    typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL
+      ? import.meta.env.BASE_URL
+      : '/';
+  if (typeof window !== 'undefined' && window.location?.href) {
+    return new URL('pdfjs/', new URL(base, window.location.href)).toString();
+  }
+  return base.endsWith('/') ? `${base}pdfjs/` : `${base}/pdfjs/`;
+}
+
+export function isRenderingCancelledError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: string }).name;
+  const message = String((err as { message?: string }).message || '');
+  return (
+    name === 'RenderingCancelledException' ||
+    name === 'AbortException' ||
+    message.includes('Rendering cancelled') ||
+    message.includes('TextLayer task cancelled')
+  );
+}
+
+export function cancelCanvasRender(canvas: HTMLCanvasElement | null): void {
+  if (!canvas) return;
+  const prev = activeRenderTasks.get(canvas);
+  if (prev) {
+    activeRenderTasks.delete(canvas);
+    try {
+      prev.cancel();
+    } catch {
+      // Bereits abgeschlossen
+    }
+  }
+}
+
 export async function loadPdfDocument(pdfBytes: Uint8Array) {
-  const loadingTask = pdfjsLib.getDocument({ data: pdfBytes.slice() });
+  const assetBase = getPdfJsAssetBaseUrl();
+  const loadingTask = pdfjsLib.getDocument({
+    data: pdfBytes.slice(),
+    cMapUrl: `${assetBase}cmaps/`,
+    cMapPacked: true,
+    standardFontDataUrl: `${assetBase}standard_fonts/`,
+    iccUrl: `${assetBase}iccs/`,
+    wasmUrl: `${assetBase}wasm/`,
+    useSystemFonts: true,
+  });
   return await loadingTask.promise;
 }
 
@@ -23,27 +74,74 @@ export async function renderPageToCanvas(
   pdfDoc: Awaited<ReturnType<typeof loadPdfDocument>>,
   pageNumber: number,
   canvas: HTMLCanvasElement,
-  scale = 1.5
+  scale = 1.5,
+  isCancelled?: () => boolean
 ): Promise<{ widthPt: number; heightPt: number }> {
+  // Laufenden Render-Task auf demselben Canvas sauber abbrechen,
+  // damit React StrictMode / schnelles Zoomen niemals weiße Fehler-Canvas erzeugt.
+  const previousTask = activeRenderTasks.get(canvas);
+  if (previousTask) {
+    activeRenderTasks.delete(canvas);
+    try {
+      previousTask.cancel();
+      await previousTask.promise;
+    } catch {
+      // Erwarteter Abbruch
+    }
+  }
+
+  if (isCancelled?.()) {
+    throw new pdfjsLib.RenderingCancelledException('Render cancelled before start.');
+  }
+
   const page = await pdfDoc.getPage(pageNumber);
+  if (isCancelled?.()) {
+    throw new pdfjsLib.RenderingCancelledException('Render cancelled after getPage.');
+  }
+
   const baseViewport = page.getViewport({ scale: 1 });
   const viewport = page.getViewport({ scale });
 
-  const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
-  canvas.width = Math.floor(viewport.width * dpr);
-  canvas.height = Math.floor(viewport.height * dpr);
-  canvas.style.width = `${Math.floor(viewport.width)}px`;
-  canvas.style.height = `${Math.floor(viewport.height)}px`;
+  // DPR so begrenzen, dass Browser-Canvas-Limits niemals überschritten werden
+  let dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+  const maxSide = Math.max(viewport.width * dpr, viewport.height * dpr);
+  if (maxSide > MAX_CANVAS_SIDE) {
+    dpr *= MAX_CANVAS_SIDE / maxSide;
+  }
+  const totalPixels = viewport.width * dpr * (viewport.height * dpr);
+  if (totalPixels > MAX_CANVAS_PIXELS) {
+    dpr *= Math.sqrt(MAX_CANVAS_PIXELS / totalPixels);
+  }
+  dpr = Math.max(0.25, dpr);
 
-  const ctx = canvas.getContext('2d');
+  const displayWidth = Math.max(1, Math.floor(viewport.width));
+  const displayHeight = Math.max(1, Math.floor(viewport.height));
+  canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
+  canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
+  canvas.style.width = `${displayWidth}px`;
+  canvas.style.height = `${displayHeight}px`;
+
+  const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('2D-Canvas-Kontext nicht verfügbar.');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, displayWidth, displayHeight);
 
-  await page.render({
+  const renderTask = page.render({
     canvasContext: ctx,
     viewport,
-    canvas,
-  }).promise;
+    canvas: null,
+    background: 'rgb(255,255,255)',
+  });
+  activeRenderTasks.set(canvas, renderTask);
+
+  try {
+    await renderTask.promise;
+  } finally {
+    if (activeRenderTasks.get(canvas) === renderTask) {
+      activeRenderTasks.delete(canvas);
+    }
+  }
 
   return {
     widthPt: baseViewport.width,
@@ -55,14 +153,24 @@ export async function renderTextLayerToContainer(
   pdfDoc: Awaited<ReturnType<typeof loadPdfDocument>>,
   pageNumber: number,
   container: HTMLDivElement,
-  scale: number
-): Promise<pdfjsLib.TextLayer> {
+  scale: number,
+  isCancelled?: () => boolean
+): Promise<pdfjsLib.TextLayer | null> {
+  const generation = (textLayerGenerations.get(container) ?? 0) + 1;
+  textLayerGenerations.set(container, generation);
+  const isStale = () => isCancelled?.() || textLayerGenerations.get(container) !== generation;
+
   const page = await pdfDoc.getPage(pageNumber);
+  if (isStale()) return null;
+
   const viewport = page.getViewport({ scale });
   const textContent = await page.getTextContent();
+  if (isStale()) return null;
 
   container.innerHTML = '';
   container.style.setProperty('--total-scale-factor', String(viewport.scale));
+  container.style.setProperty('--scale-round-x', '1px');
+  container.style.setProperty('--scale-round-y', '1px');
 
   const textLayer = new pdfjsLib.TextLayer({
     textContentSource: textContent,
@@ -70,6 +178,11 @@ export async function renderTextLayerToContainer(
     viewport,
   });
   await textLayer.render();
+
+  if (isStale()) {
+    textLayer.cancel();
+    return null;
+  }
   return textLayer;
 }
 
@@ -149,7 +262,7 @@ export async function pdfToDocxBytes(
           str: raw.str,
           x: tx[4],
           y: tx[5],
-          height: Math.abs(tx[3]) || 11,
+          height: Math.hypot(tx[2], tx[3]) || Math.abs(tx[0]) || 11,
         });
       }
     }
